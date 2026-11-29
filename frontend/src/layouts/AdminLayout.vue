@@ -174,6 +174,7 @@ async function refreshNotifications() {
     if (showNotiPop.value || unreadCount.value > 0) {
       const page = await listNotifications({ limit: 12 })
       notis.value = page.items
+      notiTotal.value = page.total
     }
   } catch {
     // 轮询失败静默，下个周期重试
@@ -243,6 +244,7 @@ const NOTI_ICON_PATHS: Record<string, string> = {
 const notiDetail = ref<NotificationOut | null>(null)
 const notiSelected = ref<Set<string>>(new Set())
 const notiSelectedCount = computed(() => notiSelected.value.size)
+const notiTotal = ref(0)
 
 async function onNotiOpen(n: NotificationOut) {
   showNotiPop.value = false
@@ -258,11 +260,6 @@ function closeNotiDetail() {
   notiDetail.value = null
 }
 
-async function goNoti(n: NotificationOut) {
-  notiDetail.value = null
-  await onNotiClick(n)
-}
-
 function toggleNotiSelect(n: NotificationOut) {
   const s = new Set(notiSelected.value)
   if (s.has(n.id)) s.delete(n.id)
@@ -270,13 +267,19 @@ function toggleNotiSelect(n: NotificationOut) {
   notiSelected.value = s
 }
 
-function selectAllUnreadNotis() {
-  const unread = notis.value.filter((n) => !n.read_at)
-  if (unread.length && unread.every((n) => notiSelected.value.has(n.id))) {
+async function selectAllUnreadNotis() {
+  if (notiSelected.value.size) {
     notiSelected.value = new Set()
     return
   }
-  notiSelected.value = new Set(unread.map((n) => n.id))
+  const page = await listNotifications({ unread_only: true, limit: 100 })
+  notiSelected.value = new Set(page.items.map((n) => n.id))
+}
+
+async function loadMoreNotis() {
+  const page = await listNotifications({ limit: 12, offset: notis.value.length })
+  notis.value = [...notis.value, ...page.items]
+  notiTotal.value = page.total
 }
 
 async function readSelectedNotis() {
@@ -407,12 +410,13 @@ onMounted(() => {
 
       <div class="spacer" />
       <Teleport to="body">
-        <NotificationDetailDialog :notification="notiDetail" @close="closeNotiDetail" @go="goNoti" />
+        <NotificationDetailDialog :notification="notiDetail" @close="closeNotiDetail" />
         <div v-if="showNotiPop" class="noti-pop side-pop" :style="popStyle" @click.stop>
           <div class="noti-pop-head">
             <span>通知</span>
             <span v-if="unreadCount > 0" class="noti-pop-count">{{ unreadCount }} 条未读</span>
             <span class="noti-head-ops">
+              <button v-if="notis.length < notiTotal" class="noti-mini-btn" type="button" @click.stop="loadMoreNotis">加载更多</button>
               <button class="noti-mini-btn" type="button" @click.stop="selectAllUnreadNotis">{{ notiSelectedCount ? '取消选择' : '选择未读' }}</button>
               <button v-if="notiSelectedCount" class="noti-mini-btn primary" type="button" @click.stop="readSelectedNotis">标记已读（{{ notiSelectedCount }}）</button>
               <button class="noti-mini-btn" type="button" @click.stop="readAllNotis">全部已读</button>
@@ -1244,6 +1248,8 @@ onMounted(() => {
 .noti-head-ops {
   display: inline-flex;
   align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
   margin-left: auto;
 }
@@ -1291,5 +1297,10 @@ onMounted(() => {
 
 .noti-item.selected {
   background: var(--brand-soft, #eef2ff);
+}
+
+.noti-pop {
+  max-height: min(72vh, 620px);
+  overflow-y: auto;
 }
 </style>

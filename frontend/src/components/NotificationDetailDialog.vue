@@ -10,7 +10,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'close'): void
-  (e: 'go', n: NotificationOut): void
 }>()
 
 const typeLabels: Record<string, string> = {
@@ -63,10 +62,6 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKey))
           </button>
         </header>
         <div class="ndlg-body">{{ notification.content }}</div>
-        <footer class="ndlg-foot">
-          <button class="ndlg-btn ghost" type="button" @click="emit('close')">关闭</button>
-          <button class="ndlg-btn primary" type="button" @click="emit('go', notification)">前往查看</button>
-        </footer>
       </div>
     </div>
   </Teleport>

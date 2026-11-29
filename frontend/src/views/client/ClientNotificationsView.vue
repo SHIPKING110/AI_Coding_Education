@@ -127,29 +127,6 @@ async function open(n: NotificationOut) {
   }
 }
 
-async function goNotify(n: NotificationOut) {
-  detailNotif.value = null
-  const type = normType(n.type)
-  const studentId = typeof n.data?.student_id === 'string' ? n.data.student_id : activeStudent.value?.id
-  if (type === 'evaluation_published') {
-    router.push({ name: 'client-evaluations', query: studentId ? { student_id: studentId } : undefined })
-    return
-  }
-  const map: Record<string, string> = {
-    schedule_reminder: '/client/home',
-    low_balance: '/client/packages',
-    order_confirmed: '/client/orders',
-    refund: '/client/orders',
-    feedback_published: '/client/feedbacks',
-    assignment_published: '/client/assignments',
-    submission_graded: '/client/assignments',
-  }
-  const target = map[type]
-  if (target) {
-    router.push(studentId ? { path: target, query: { student_id: studentId } } : target)
-  }
-}
-
 function toggleSelect(n: NotificationOut) {
   const s = new Set(selectedIds.value)
   if (s.has(n.id)) s.delete(n.id)
@@ -157,13 +134,13 @@ function toggleSelect(n: NotificationOut) {
   selectedIds.value = s
 }
 
-function selectAllUnread() {
-  const unread = items.value.filter((n) => !n.read_at)
-  if (unread.length && unread.every((n) => selectedIds.value.has(n.id))) {
+async function selectAllUnread() {
+  if (selectedIds.value.size) {
     selectedIds.value = new Set()
     return
   }
-  selectedIds.value = new Set(unread.map((n) => n.id))
+  const data = await listNotifications({ unread_only: true, limit: 100 })
+  selectedIds.value = new Set(data.items.map((n) => n.id))
 }
 
 async function readSelected() {
@@ -309,7 +286,6 @@ watch(() => store.activeStudentId, async () => {
     <NotificationDetailDialog
       :notification="detailNotif"
       @close="detailNotif = null"
-      @go="goNotify"
     />
   </div>
 </template>
