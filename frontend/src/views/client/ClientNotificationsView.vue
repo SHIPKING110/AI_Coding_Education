@@ -3,11 +3,13 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { RouterLink, useRouter } from 'vue-router'
 
 import EvaluationDetailDialog from '@/components/EvaluationDetailDialog.vue'
+import NotificationDetailDialog from '@/components/NotificationDetailDialog.vue'
 import PaginationBar from '@/components/PaginationBar.vue'
 import {
   listNotifications,
   markAllNotificationsRead,
   markNotificationRead,
+  markNotificationsReadBatch,
   type NotificationOut,
 } from '@/api/client'
 import {
@@ -112,12 +114,21 @@ async function loadEvaluations() {
   }
 }
 
+const detailNotif = ref<NotificationOut | null>(null)
+const selectedIds = ref<Set<string>>(new Set())
+const selectedCount = computed(() => selectedIds.value.size)
+
 async function open(n: NotificationOut) {
+  detailNotif.value = n
   if (!n.read_at) {
     await markNotificationRead(n.id)
     n.read_at = new Date().toISOString()
     await store.refreshUnread()
   }
+}
+
+async function goNotify(n: NotificationOut) {
+  detailNotif.value = null
   const type = normType(n.type)
   const studentId = typeof n.data?.student_id === 'string' ? n.data.student_id : activeStudent.value?.id
   if (type === 'evaluation_published') {
@@ -139,8 +150,34 @@ async function open(n: NotificationOut) {
   }
 }
 
+function toggleSelect(n: NotificationOut) {
+  const s = new Set(selectedIds.value)
+  if (s.has(n.id)) s.delete(n.id)
+  else s.add(n.id)
+  selectedIds.value = s
+}
+
+function selectAllUnread() {
+  const unread = items.value.filter((n) => !n.read_at)
+  if (unread.length && unread.every((n) => selectedIds.value.has(n.id))) {
+    selectedIds.value = new Set()
+    return
+  }
+  selectedIds.value = new Set(unread.map((n) => n.id))
+}
+
+async function readSelected() {
+  const ids = Array.from(selectedIds.value)
+  if (!ids.length) return
+  await markNotificationsReadBatch(ids)
+  selectedIds.value = new Set()
+  await store.refreshUnread()
+  await load()
+}
+
 async function readAll() {
   await markAllNotificationsRead()
+  selectedIds.value = new Set()
   await store.refreshUnread()
   await load()
 }
@@ -184,6 +221,8 @@ watch(() => store.activeStudentId, async () => {
         <button class="filter-btn" :class="{ active: unreadOnly }" @click="toggleFilter">
           {{ unreadOnly ? '只看未读' : '全部' }}
         </button>
+        <button class="filter-btn" @click="selectAllUnread">{{ selectedCount ? '取消选择' : '选择未读' }}</button>
+        <button v-if="selectedCount" class="read-sel-btn" @click="readSelected">标记已读（{{ selectedCount }}）</button>
         <button class="read-all-btn" @click="readAll">全部已读</button>
       </div>
     </header>
@@ -200,9 +239,12 @@ watch(() => store.activeStudentId, async () => {
           v-for="n in items"
           :key="n.id"
           class="notif-item"
-          :class="{ unread: !n.read_at }"
+          :class="{ unread: !n.read_at, selected: selectedIds.has(n.id) }"
           @click="open(n)"
         >
+          <label v-if="!n.read_at" class="notif-check" @click.stop>
+            <input type="checkbox" :checked="selectedIds.has(n.id)" @change="toggleSelect(n)" />
+          </label>
           <div class="notif-icon" :class="typeCls[normType(n.type)] || 'blue'">
             <span class="dot" />
           </div>
@@ -262,6 +304,12 @@ watch(() => store.activeStudentId, async () => {
       :client-student-id="activeStudent?.id"
       show-ppt
       @close="detail = null"
+    />
+
+    <NotificationDetailDialog
+      :notification="detailNotif"
+      @close="detailNotif = null"
+      @go="goNotify"
     />
   </div>
 </template>
@@ -597,5 +645,45 @@ h1 {
 .eval-open svg {
   width: 12px;
   height: 12px;
+}
+</style>
+
+<style scoped>
+.head-ops {
+  flex-wrap: wrap;
+}
+
+.notif-check {
+  display: flex;
+  align-items: center;
+  padding: 2px 0 0 2px;
+  flex: none;
+}
+
+.notif-check input {
+  width: 15px;
+  height: 15px;
+  accent-color: var(--brand, #6366f1);
+  cursor: pointer;
+}
+
+.notif-item.selected {
+  background: var(--brand-soft, #eef2ff);
+}
+
+.read-sel-btn {
+  padding: 7px 14px;
+  border-radius: 999px;
+  border: none;
+  background: var(--brand, #6366f1);
+  color: #fff;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: filter 0.15s;
+}
+
+.read-sel-btn:hover {
+  filter: brightness(1.06);
 }
 </style>

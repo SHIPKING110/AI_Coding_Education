@@ -15,6 +15,7 @@ from app.core.database import get_db
 from app.crud import notification as notification_crud
 from app.models.user import User
 from app.schemas.notification import (
+    NotificationBatchReadIn,
     NotificationOut,
     NotificationPageOut,
     NotificationUnreadCount,
@@ -76,6 +77,21 @@ def mark_all_read(
 ) -> dict:
     """标记我的全部通知为已读。"""
     count = notification_crud.mark_all_read(db, user_id=current_user.id)
+    return {"marked_count": count, "message": f"已标记 {count} 条通知为已读"}
+
+
+@router.post(
+    "/read-batch",
+    response_model=dict,
+    status_code=status.HTTP_200_OK,
+)
+def mark_batch_read(
+    payload: NotificationBatchReadIn,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """批量标记选中的通知为已读（仅本人的通知生效，幂等）。"""
+    count = notification_crud.mark_ids_read(db, user_id=current_user.id, ids=payload.ids)
     return {"marked_count": count, "message": f"已标记 {count} 条通知为已读"}
 
 

@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.notification import Notification, NotificationType
@@ -83,6 +83,23 @@ def mark_read(db: Session, notification: Notification) -> Notification:
         db.commit()
         db.refresh(notification)
     return notification
+
+
+def mark_ids_read(db: Session, *, user_id: uuid.UUID, ids: list[uuid.UUID]) -> int:
+    """批量标记已读（仅本人的通知；已读的不重复计数）。"""
+    if not ids:
+        return 0
+    result = db.execute(
+        update(Notification)
+        .where(
+            Notification.user_id == user_id,
+            Notification.id.in_(ids),
+            Notification.read_at.is_(None),
+        )
+        .values(read_at=datetime.now(UTC))
+    )
+    db.commit()
+    return result.rowcount or 0
 
 
 def mark_assignment_submissions_handled(

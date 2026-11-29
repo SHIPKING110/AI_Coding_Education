@@ -376,6 +376,11 @@ export async function markNotificationRead(id: string): Promise<NotificationOut>
 }
 
 /** 全部已读 */
+export async function markNotificationsReadBatch(ids: string[]): Promise<{ marked_count: number }> {
+  const { data } = await http.post<{ marked_count: number }>('/notifications/read-batch', { ids })
+  return data
+}
+
 export async function markAllNotificationsRead(): Promise<{ marked_count: number }> {
   const { data } = await http.post<{ marked_count: number }>('/notifications/read-all')
   return data

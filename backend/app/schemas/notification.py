@@ -35,5 +35,11 @@ class NotificationMarkReadIn(BaseModel):
     pass
 
 
+class NotificationBatchReadIn(BaseModel):
+    """批量标记已读（勾选的通知 ID 列表）。"""
+
+    ids: list[uuid.UUID]
+
+
 # 通知列表（分页）
 NotificationPageOut = PageOut[NotificationOut]

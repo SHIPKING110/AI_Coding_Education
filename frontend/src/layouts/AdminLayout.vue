@@ -2,13 +2,14 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
 
-import { getUnreadCount, listNotifications, markNotificationRead, type NotificationOut } from '@/api/client'
+import { getUnreadCount, listNotifications, markAllNotificationsRead, markNotificationRead, markNotificationsReadBatch, type NotificationOut } from '@/api/client'
 import { myPermissions } from '@/api/permissions'
 import { useAiTasksStore } from '@/stores/aiTasks'
 import { useAuthStore } from '@/stores/auth'
 import { useThemeStore } from '@/stores/theme'
 import BrandLogo from '@/components/BrandLogo.vue'
 import QbAiTasksDock from '@/components/QbAiTasksDock.vue'
+import NotificationDetailDialog from '@/components/NotificationDetailDialog.vue'
 import { fmtDateTimeFromIso } from '@/utils/date'
 
 const auth = useAuthStore()
@@ -239,6 +240,59 @@ const NOTI_ICON_PATHS: Record<string, string> = {
   default: 'M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0',
 }
 
+const notiDetail = ref<NotificationOut | null>(null)
+const notiSelected = ref<Set<string>>(new Set())
+const notiSelectedCount = computed(() => notiSelected.value.size)
+
+async function onNotiOpen(n: NotificationOut) {
+  showNotiPop.value = false
+  notiDetail.value = n
+  if (!n.read_at) {
+    await markNotificationRead(n.id)
+    n.read_at = new Date().toISOString()
+    unreadCount.value = Math.max(0, unreadCount.value - 1)
+  }
+}
+
+function closeNotiDetail() {
+  notiDetail.value = null
+}
+
+async function goNoti(n: NotificationOut) {
+  notiDetail.value = null
+  await onNotiClick(n)
+}
+
+function toggleNotiSelect(n: NotificationOut) {
+  const s = new Set(notiSelected.value)
+  if (s.has(n.id)) s.delete(n.id)
+  else s.add(n.id)
+  notiSelected.value = s
+}
+
+function selectAllUnreadNotis() {
+  const unread = notis.value.filter((n) => !n.read_at)
+  if (unread.length && unread.every((n) => notiSelected.value.has(n.id))) {
+    notiSelected.value = new Set()
+    return
+  }
+  notiSelected.value = new Set(unread.map((n) => n.id))
+}
+
+async function readSelectedNotis() {
+  const ids = Array.from(notiSelected.value)
+  if (!ids.length) return
+  await markNotificationsReadBatch(ids)
+  notiSelected.value = new Set()
+  await refreshNotifications()
+}
+
+async function readAllNotis() {
+  await markAllNotificationsRead()
+  notiSelected.value = new Set()
+  await refreshNotifications()
+}
+
 function notiIcon(n: NotificationOut): string {
   return NOTI_ICON_PATHS[n.type] ?? NOTI_ICON_PATHS.default
 }
@@ -353,19 +407,28 @@ onMounted(() => {
 
       <div class="spacer" />
       <Teleport to="body">
+        <NotificationDetailDialog :notification="notiDetail" @close="closeNotiDetail" @go="goNoti" />
         <div v-if="showNotiPop" class="noti-pop side-pop" :style="popStyle" @click.stop>
           <div class="noti-pop-head">
             <span>通知</span>
             <span v-if="unreadCount > 0" class="noti-pop-count">{{ unreadCount }} 条未读</span>
+            <span class="noti-head-ops">
+              <button class="noti-mini-btn" type="button" @click.stop="selectAllUnreadNotis">{{ notiSelectedCount ? '取消选择' : '选择未读' }}</button>
+              <button v-if="notiSelectedCount" class="noti-mini-btn primary" type="button" @click.stop="readSelectedNotis">标记已读（{{ notiSelectedCount }}）</button>
+              <button class="noti-mini-btn" type="button" @click.stop="readAllNotis">全部已读</button>
+            </span>
           </div>
           <div v-if="notis.length === 0" class="noti-empty">暂无通知</div>
           <button
             v-for="n in notis"
             :key="n.id"
             class="noti-item"
-            :class="{ unread: !n.read_at, highlight: n.type === 'submission_submitted', done: notiState(n) === 'done', invalid: notiState(n) === 'invalid' }"
-            @click="onNotiClick(n)"
+            :class="{ unread: !n.read_at, highlight: n.type === 'submission_submitted', done: notiState(n) === 'done', invalid: notiState(n) === 'invalid', selected: notiSelected.has(n.id) }"
+            @click="onNotiOpen(n)"
           >
+            <label v-if="!n.read_at" class="noti-check" @click.stop>
+              <input type="checkbox" :checked="notiSelected.has(n.id)" @change="toggleNotiSelect(n)" />
+            </label>
             <svg class="noti-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path :d="notiIcon(n)" /></svg>
             <span class="noti-body">
               <span class="noti-title">{{ n.title }}{{ notiSuffix(n) }}</span>
@@ -1174,5 +1237,59 @@ onMounted(() => {
   border-radius: 50%;
   background: #ef4444;
   margin-top: 6px;
+}
+</style>
+
+<style scoped>
+.noti-head-ops {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.noti-mini-btn {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line, #e2e8f0);
+  background: transparent;
+  color: var(--ink-2, #475569);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+  transition: all 0.15s;
+  white-space: nowrap;
+}
+
+.noti-mini-btn:hover {
+  border-color: var(--brand, #6366f1);
+  color: var(--brand-strong, #4f46e5);
+}
+
+.noti-mini-btn.primary {
+  border: none;
+  background: var(--brand, #6366f1);
+  color: #fff;
+}
+
+.noti-mini-btn.primary:hover {
+  filter: brightness(1.06);
+}
+
+.noti-check {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
+
+.noti-check input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--brand, #6366f1);
+  cursor: pointer;
+}
+
+.noti-item.selected {
+  background: var(--brand-soft, #eef2ff);
 }
 </style>
