@@ -59,8 +59,8 @@ function ensureDiagramStyles(): void {
 .md-diagram-lightbox .dlg-btn:hover { background: rgba(99,102,241,.4); border-color: rgba(129,140,248,.7); }
 .md-diagram-lightbox .dlg-stage { position: absolute; inset: 0; overflow: hidden; cursor: grab; touch-action: none; }
 .md-diagram-lightbox .dlg-stage.grabbing { cursor: grabbing; }
-.md-diagram-lightbox .dlg-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
-.md-diagram-lightbox .dlg-inner svg { display: block; }
+.md-diagram-lightbox .dlg-inner { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; background: #fff; border-radius: 10px; padding: 18px; box-shadow: 0 12px 48px rgba(0,0,0,.35); }
+.md-diagram-lightbox .dlg-inner svg { display: block; background: #fff; }
 .md-diagram-lightbox .dlg-hint { position: absolute; bottom: 14px; width: 100%; text-align: center; font-size: 12px; color: rgba(226,232,240,.6); pointer-events: none; }
 `.trim()
   document.head.appendChild(st)
