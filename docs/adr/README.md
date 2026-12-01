@@ -39,5 +39,8 @@
 | [ADR-0028](adr-0028-agent-eval-rollback-gate.md) | Agent 行为评测闸门（工具编排回归） | 已采纳 |
 | [ADR-0029](adr-0029-alembic-rebaseline.md) | Alembic re-baseline —— 以 ORM 模型为唯一事实源重建迁移基线 | 已采纳 |
 | [ADR-0030](adr-0030-question-bank-domain.md) | 题库领域：导入去重、动态质检、AI 校准与快照作答 | 已采纳 |
+| [ADR-0031](adr-0031-child-code-retrieval-remediation.md) | child_code 召回缺口修补策略：放弃重切块，转针对性修复 | 已采纳 |
+| [ADR-0032](adr-0032-production-diversity-control.md) | 生产检索启用顶层多样性控制（top_k=6 + per_doc_cap=2 + diversity floor） | 已采纳 |
+| [ADR-0033](adr-0033-parent-split-rejected.md) | 父子文档切分实验未通过，不启用（parent_chunk_size 回滚 0） | 已否决 |
 
 > 注：0005 / 0006 为早期合并前预留号，未单独成文（内容并入 0007/0008）。
