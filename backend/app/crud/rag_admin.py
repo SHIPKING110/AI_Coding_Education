@@ -516,6 +516,46 @@ def previous_done_run(db: Session, set_id, exclude_id) -> RagEvalRun | None:
     return db.scalars(stmt).first()
 
 
+def get_baseline_run(db: Session, set_id) -> RagEvalRun | None:
+    """同一评测集当前的回归基准锚点（至多一个）。"""
+    stmt = (
+        select(RagEvalRun)
+        .where(RagEvalRun.set_id == set_id, RagEvalRun.is_baseline == True)  # noqa: E712
+        .order_by(desc(RagEvalRun.created_at))
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def promote_baseline(db: Session, run_id, operator_id) -> RagEvalRun | None:
+    """将指定运行提升为该评测集的基准锚点（其余同集基准锚点取消）。"""
+    target = db.get(RagEvalRun, run_id)
+    if target is None or target.status != "done":
+        return None
+    # 取消同集其余锚点
+    stmt = select(RagEvalRun).where(RagEvalRun.set_id == target.set_id, RagEvalRun.is_baseline == True)  # noqa: E712
+    for row in db.scalars(stmt).all():
+        row.is_baseline = False
+    target.is_baseline = True
+    add_audit(db, action="eval.baseline.promote", target=str(run_id),
+              detail={"set_id": str(target.set_id)}, operator_id=operator_id)
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+def clear_baseline(db: Session, set_id, operator_id) -> int:
+    """取消该评测集所有基准锚点。返回取消数。"""
+    stmt = select(RagEvalRun).where(RagEvalRun.set_id == set_id, RagEvalRun.is_baseline == True)  # noqa: E712
+    rows = list(db.scalars(stmt).all())
+    for row in rows:
+        row.is_baseline = False
+    add_audit(db, action="eval.baseline.clear", target=str(set_id),
+              detail={"cleared": len(rows)}, operator_id=operator_id)
+    db.commit()
+    return len(rows)
+
+
 def list_eval_results(db: Session, run_id) -> list[RagEvalResult]:
     # 同一运行的结果是批量写入，created_at 常完全相同；仅按 created_at 排序时
     # 并列顺序由数据库物理顺序决定，人工复核更新行之后顺序会乱掉（前端逐条复核会跳条）。

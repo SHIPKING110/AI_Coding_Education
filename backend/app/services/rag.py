@@ -1584,6 +1584,7 @@ def _demote_faq_on_tie(out: list[dict], margin: float) -> list[dict]:
 def retrieve(
     query: str, *, db, owner_id: uuid.UUID, collected_ids: list[uuid.UUID] | None = None,
     top_k: int | None = None, min_similarity: float | None = None, per_doc_cap: int | None = None,
+    diversity_min_docs: int | None = None, diversity_score_ratio: float | None = None,
     rerank: bool = True, diag: dict | None = None, route_key: str | None = None,
     parent_mode: bool = False, multi_query: bool | str = "auto", record_trace: bool = True,
     hybrid_override: bool | None = None,
@@ -1614,6 +1615,15 @@ def retrieve(
         top_k = int(overrides.get("top_k", cfg.get("top_k", TOP_K_DEFAULT)))
     if per_doc_cap is None:
         per_doc_cap = int(overrides.get("per_doc_cap", cfg.get("per_doc_cap", 2)))
+    diversity_min_docs = int(
+        diversity_min_docs if diversity_min_docs is not None
+        else overrides.get("diversity_min_docs", cfg.get("diversity_min_docs", 0))
+    )
+    diversity_score_ratio = float(
+        diversity_score_ratio if diversity_score_ratio is not None
+        else overrides.get("diversity_score_ratio", cfg.get("diversity_score_ratio", 0.0))
+    )
+    parent_split_enabled = int(cfg.get("parent_chunk_size", 0) or 0) > 0
     if min_similarity is None:
         min_similarity = overrides.get("min_similarity", cfg.get("min_similarity"))
     if min_similarity is None:
@@ -1807,7 +1817,7 @@ def retrieve(
             d["final"] = len(out)
             for c in out:
                 pt = c.pop("parent_text", None)
-                if pt:
+                if pt and parent_split_enabled:
                     c["child_text"] = c.get("text", "")
                     c["text"] = pt
             _sort_by_score(out)
@@ -1834,23 +1844,25 @@ def retrieve(
 
         # 父子切分：子块检索/重排，命中后回填父块作为 LLM 上下文
         for c in cands:
-            if c.get("parent_text"):
+            if parent_split_enabled and c.get("parent_text"):
                 parent_texts[id(c)] = c["parent_text"]
 
-        # per_doc_cap + top_k 截断
-        per_doc: dict[str, int] = {}
-        out: list[dict] = []
-        for c in cands:
-            if per_doc.get(c["doc_id"], 0) >= per_doc_cap:
-                continue
-            per_doc[c["doc_id"]] = per_doc.get(c["doc_id"], 0) + 1
-            out.append(c)
-            if len(out) >= top_k:
-                break
+        # 多样性下限 + per_doc_cap + top_k 截断（diversity_min_docs=0 时与旧逻辑一致）
+        out = _select_topk_diverse(
+            cands,
+            top_k=top_k,
+            per_doc_cap=per_doc_cap,
+            diversity_min_docs=diversity_min_docs,
+            score_ratio=diversity_score_ratio,
+        )
 
         # 回填父块上下文（如果有），保留 child_text 便于排障
         for c in out:
-            pt = parent_texts.get(id(c)) or c.pop("parent_text", None)
+            if parent_split_enabled:
+                pt = parent_texts.get(id(c)) or c.pop("parent_text", None)
+            else:
+                c.pop("parent_text", None)
+                pt = None
             if pt:
                 c["child_text"] = c.get("text", "")
                 c["text"] = pt
@@ -1887,6 +1899,51 @@ def retrieve(
         d["error"] = str(exc)
         _emit([], error=str(exc) or exc.__class__.__name__)
         raise
+
+
+def _select_topk_diverse(
+    cands: list[dict], *, top_k: int, per_doc_cap: int,
+    diversity_min_docs: int = 0, score_ratio: float = 0.0,
+) -> list[dict]:
+    """top-k 选择：先保文档多样性下限，再按 per_doc_cap 填满。
+
+    diversity_min_docs=0 时退化为旧的 per_doc_cap + top_k 截断，行为完全一致。
+    score_ratio>0 时，第一遍只允许分数不低于最高分该比例的文档进入多样性保底，
+    避免为凑文档数硬塞弱相关结果。
+    """
+    out: list[dict] = []
+    selected: set[int] = set()
+
+    if diversity_min_docs > 0 and cands:
+        max_score = max(_effective_score(c) for c in cands)
+        seen_docs: set[str] = set()
+        for c in cands:
+            if len(out) >= top_k or len(seen_docs) >= diversity_min_docs:
+                break
+            doc_id = c["doc_id"]
+            if doc_id in seen_docs:
+                continue
+            if score_ratio > 0 and _effective_score(c) < max_score * score_ratio:
+                continue
+            out.append(c)
+            selected.add(id(c))
+            seen_docs.add(doc_id)
+
+    per_doc: dict[str, int] = {}
+    for c in out:
+        per_doc[c["doc_id"]] = per_doc.get(c["doc_id"], 0) + 1
+    for c in cands:
+        if len(out) >= top_k:
+            break
+        if id(c) in selected:
+            continue
+        doc_id = c["doc_id"]
+        if per_doc.get(doc_id, 0) >= per_doc_cap:
+            continue
+        out.append(c)
+        selected.add(id(c))
+        per_doc[doc_id] = per_doc.get(doc_id, 0) + 1
+    return out
 
 
 def _effective_score(hit: dict) -> float:

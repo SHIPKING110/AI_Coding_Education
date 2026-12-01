@@ -160,6 +160,9 @@ class RagEvalRun(Base):
     eval_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     metrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     compare: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 基准锚点：同一评测集内标记为回归对比基准的运行（每个集至多一个）。
+    # 闸门优先与基准锚点对比，避免「每次只跟上一次比」导致的缓慢退化漂移。
+    is_baseline: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

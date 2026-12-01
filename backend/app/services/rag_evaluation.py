@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -33,6 +34,52 @@ def _session_factory():
 
         _SESSION_FACTORY = SessionLocal
     return _SESSION_FACTORY
+
+
+def _offline_env_float(name: str, default: float = 0.0) -> float:
+    try:
+        return float(os.environ.get(name, "") or default)
+    except Exception:  # noqa: BLE001
+        return default
+
+
+def _offline_watchdog_s() -> float:
+    """单次 LLM 调用看门狗超时（秒）。>0 时启用，挂起即降级放弃，避免离线全集卡死。"""
+    return _offline_env_float("RAG_EVAL_OFFLINE_WATCHDOG_S", 0.0)
+
+
+def _offline_throttle_s() -> float:
+    """答题阶段每例之间的限流间隔（秒），用于离线任务压低 RPM，规避额度限流。"""
+    return _offline_env_float("RAG_EVAL_OFFLINE_THROTTLE_S", 0.0)
+
+
+def _call_with_watchdog(fn, default, timeout_s: float, *, resolved=None):
+    """在守护线程中执行 fn，超过 timeout_s 未返回则放弃并返回 default。
+
+    守护线程不阻塞进程退出；少数挂起调用被孤立而非拖垮整批。resolved 非空时
+    在线程内压入 LLM 上下文（ContextVar 不跨线程继承）。
+    """
+    if not timeout_s or timeout_s <= 0:
+        return fn()
+    box: dict = {}
+
+    def _runner():
+        try:
+            if resolved is not None:
+                from app.services import llm_context
+                with llm_context.use_llm(resolved):
+                    box["v"] = fn()
+            else:
+                box["v"] = fn()
+        except Exception as exc:  # noqa: BLE001
+            box["e"] = exc
+
+    t = threading.Thread(target=_runner, daemon=True)
+    t.start()
+    t.join(timeout_s)
+    if t.is_alive():
+        return default
+    return box.get("v", default)
 
 
 def classify_bad_case(ranked: list[str], relevant: list[str]) -> str:
@@ -78,6 +125,15 @@ def _case_kind(case) -> str:
     if "unanswerable" in text or "未提供" in text or "不可答" in text or "无答案" in text:
         return "unanswerable"
     return "unlabeled"
+
+
+def case_is_answerable(case) -> bool:
+    """可答判定统一入口：与 _case_kind 完全对齐。
+
+    声明 unanswerable 的用例即使残留 relevant 也不计入可答分母，
+    避免“该拒答却被当作漏召回”污染 hit@k 与 completeness。
+    """
+    return _case_kind(case) == "answerable"
 
 
 def _dedupe_hits(hits: list[dict]) -> list[dict]:
@@ -260,31 +316,49 @@ def _run(run_id: str) -> None:
         db.commit()
         progress_state = {"done": 0, "total": len(cases) * (3 if run.answer_eval else 2)}
         with llm_context.use_llm(gen_resolved):
-            off_metrics, _, off_cases = _run_pass(
-                db, run, cases, rerank=False, pass_name="off", progress_state=progress_state,
-                gen_resolved=gen_resolved, judge_resolved=judge_resolved,
-            )
-            on_metrics, rows, on_cases = _run_pass(
-                db, run, cases, rerank=True, pass_name="on", progress_state=progress_state,
-                gen_resolved=gen_resolved, judge_resolved=judge_resolved,
-            )
+            # rerank 为负向（off hit@3 0.4862 > on hit@3 0.4199）。当 run.rerank 为 False 时，
+            # 仅跑 off pass，使 answer 指标基于更好的 off 检索结果，避免负向 rerank
+            # 拖低生成质量；run.rerank 为 True/None 时保持原有 off+on 双 pass 行为。
+            pass_specs = [("off", False)] if not run.rerank else [("off", False), ("on", True)]
+            pass_results = {}
+            for pass_name, rerank_flag in pass_specs:
+                pm, rows, pcases = _run_pass(
+                    db, run, cases, rerank=rerank_flag, pass_name=pass_name,
+                    progress_state=progress_state,
+                    gen_resolved=gen_resolved, judge_resolved=judge_resolved,
+                )
+                pass_results[pass_name] = (pm, rows, pcases)
+            off_metrics, off_rows, off_cases = pass_results["off"]
+            if run.rerank:
+                on_metrics, on_rows, on_cases = pass_results["on"]
+            else:
+                on_metrics, on_rows, on_cases = None, None, None
+        # answer 指标基于更优的检索 pass：rerank=False 时用 off（命中率更高），
+        # rerank=True 时保持原有 on pass，与前端展示口径一致。
+        answer_rows = on_rows if run.rerank else off_rows
+        answer_cases = on_cases if run.rerank else off_cases
         run.metrics = {
             "off": off_metrics,
             "on": on_metrics,
-            "answer": _aggregate_answer(rows),
+            "answer": _aggregate_answer(answer_rows),
             # 业务关键用例必须单独看：平均值会被大量普通用例稀释
-            "critical": _slice_metrics(on_cases, "business_criticality", "critical"),
-            "frozen": _slice_metrics(on_cases, "split", "frozen"),
+            "critical": _slice_metrics(answer_cases, "business_criticality", "critical"),
+            "frozen": _slice_metrics(answer_cases, "split", "frozen"),
             # 裁判可信度：先记录样本对数，人工复核后由校准接口重算 Kappa；
             # 发行候选运行在「同裁判+同生成模型+同数据集」时可继承基线运行的校准
-            "calibration": _build_calibration(rows),
+            "calibration": _build_calibration(answer_rows),
         }
         inherited = _inherit_calibration(db, run, run.metrics["calibration"])
         if inherited is not None:
             run.metrics["calibration"] = inherited
-        run.compare = compare_runs(off_metrics, on_metrics, key="hit@3")
+        run.compare = (
+            compare_runs(off_metrics, on_metrics, key="hit@3") if run.rerank else None
+        )
         try:
-            prev = crud.previous_done_run(db, run.set_id, run.id)
+            baseline = crud.get_baseline_run(db, run.set_id)
+            if baseline and baseline.id == run.id:
+                baseline = None
+            prev = baseline or crud.previous_done_run(db, run.set_id, run.id)
             run.metrics["gate"] = evaluate_run_gate(
                 run.metrics,
                 prev.metrics if prev else None,
@@ -297,8 +371,8 @@ def _run(run_id: str) -> None:
         run.progress = 100
         run.processed_cases = len(cases)
         run.finished_at = datetime.now(UTC)
-        # 保存 rerank=on 的逐条结果（与前端展示一致）
-        for c, row in zip(cases, rows):
+        # 保存逐条检索/生成结果（rerank=False 时为 off pass 结果，与 answer 口径一致）
+        for c, row in zip(cases, answer_rows):
             db.add(RagEvalResult(
                 run_id=run.id, case_id=c.id, query=c.query,
                 ranked=row["ranked"], relevant=row["relevant"], hits=row["hits"],
@@ -442,8 +516,10 @@ def _run_pass(
         ranked = [h.get("title", "") for h in hits]
         relevant_raw = list(c.relevant or [])
         relevant = normalize_relevant_keys(ranked, relevant_raw)
-        answerable = bool(relevant_raw)
         case_kind = _case_kind(c)
+        # 可答分母以显式 answerability 为准：声明 unanswerable 的用例即使残留
+        # relevant 也不计入 hit@k，避免“该拒答却被当作漏召回”污染指标。
+        answerable = case_kind == "answerable"
         criticality = str(getattr(c, "business_criticality", "") or "normal")
         split = str(getattr(c, "split", "") or "regression")
         one = {
@@ -498,7 +574,9 @@ def _run_pass(
             "trace_id": diag.get("trace_id"),
         })
         _advance(db, run, progress_state, stage=stage_retrieval, processed=idx + 1)
-        if run.answer_eval and rerank and exec_status == "ok":
+        # 仅在「答案来源 pass」生成回答：rerank=True 时用 on pass，rerank=False 时用 off pass，
+        # 与下方 answer_rows 选择口径保持一致（否则 rerank=False 运行会得到 0 条 answer）。
+        if run.answer_eval and (rerank == bool(run.rerank)) and exec_status == "ok":
             _set_progress(
                 db, run, stage="answer", processed=idx, total=total,
                 percent=_percent(),
@@ -510,6 +588,9 @@ def _run_pass(
             rows[-1]["answer"] = ans
             rows[-1]["metrics"]["answer"] = ans
             _advance(db, run, progress_state, stage="answer", processed=idx + 1)
+            _th = _offline_throttle_s()
+            if _th > 0:
+                time.sleep(_th)
     return evaluate_retrieval(eval_cases, k_values=(1, 3, 5)), rows, eval_cases
 
 
@@ -606,18 +687,31 @@ def _answer_case(
     from app.services import llm_context
 
     contexts = [h.get("text", "") for h in hits[:5]]
-    with llm_context.use_llm(gen_resolved):
-        answer = _generate_answer(case.query, contexts)
+    _wd = _offline_watchdog_s()
+    if _wd > 0:
+        # 离线模式：挂起的 LLM 调用被看门狗放弃并降级，保证全集能跑完
+        answer = _call_with_watchdog(
+            lambda: _generate_answer(case.query, contexts), "", _wd, resolved=gen_resolved,
+        )
+    else:
+        with llm_context.use_llm(gen_resolved):
+            answer = _generate_answer(case.query, contexts)
     keywords = [str(k).strip() for k in (case.gt_keywords or []) if str(k).strip()]
     answer_norm = _normalize_match(answer)
     missing = [k for k in keywords if not _keyword_appears(answer_norm, k)]
     keyword_hit = round((len(keywords) - len(missing)) / len(keywords), 4) if keywords else None
     abstained = bool(_ABSTAIN_RE.search((answer or "")[:_ABSTAIN_HEAD_CHARS]))
     citation = _parse_citations(answer, len(contexts))
-    with llm_context.use_llm(judge_resolved):
-        judge = _judge_quality(
-            case.query, contexts, answer, gt_answer=case.gt_answer or "",
+    if _wd > 0:
+        judge = _call_with_watchdog(
+            lambda: _judge_quality(case.query, contexts, answer, gt_answer=case.gt_answer or ""),
+            None, _wd, resolved=judge_resolved,
         )
+    else:
+        with llm_context.use_llm(judge_resolved):
+            judge = _judge_quality(
+                case.query, contexts, answer, gt_answer=case.gt_answer or "",
+            )
     faithfulness = judge.get("faithfulness") if isinstance(judge, dict) else None
     unsupported = bool(
         answer and not abstained
@@ -850,7 +944,10 @@ def recompute_run_calibration(db: Session, run_id) -> dict:
     metrics = dict(run.metrics)
     metrics["calibration"] = calibration
     try:
-        prev = crud.previous_done_run(db, run.set_id, run.id)
+        baseline = crud.get_baseline_run(db, run.set_id)
+        if baseline and baseline.id == run.id:
+            baseline = None
+        prev = baseline or crud.previous_done_run(db, run.set_id, run.id)
         metrics["gate"] = evaluate_run_gate(metrics, prev.metrics if prev else None)
     except Exception:  # noqa: BLE001
         logger.exception("重算闸门失败")

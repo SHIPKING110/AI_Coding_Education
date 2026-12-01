@@ -28,6 +28,8 @@ DEFAULTS: dict = {
     "rerank_oversample": 5,
     "min_similarity": 0.35,
     "per_doc_cap": 2,
+    "diversity_min_docs": 0,
+    "diversity_score_ratio": 0.0,
     "rerank_timeout_s": 1.5,
     "rerank_circuit_threshold": 3,
     "rerank_circuit_cooldown_s": 60,
@@ -80,6 +82,10 @@ def sanitize(raw: dict | None) -> dict:
     out["rerank_oversample"] = _clamp_int(src.get("rerank_oversample", 5), 1, 20, 5)
     out["min_similarity"] = _clamp_float(src.get("min_similarity", 0.35), 0.0, 1.0, 0.35)
     out["per_doc_cap"] = _clamp_int(src.get("per_doc_cap", 2), 1, 20, 2)
+    out["diversity_min_docs"] = _clamp_int(src.get("diversity_min_docs", 0), 0, 10, 0)
+    out["diversity_score_ratio"] = _clamp_float(
+        src.get("diversity_score_ratio", 0.0), 0.0, 1.0, 0.0
+    )
     out["rerank_timeout_s"] = _clamp_float(src.get("rerank_timeout_s", 1.5), 0.2, 10.0, 1.5)
     out["rerank_circuit_threshold"] = _clamp_int(src.get("rerank_circuit_threshold", 3), 1, 20, 3)
     out["rerank_circuit_cooldown_s"] = _clamp_int(src.get("rerank_circuit_cooldown_s", 60), 10, 3600, 60)
