@@ -582,7 +582,7 @@ docker compose --profile scheduler up -d scheduler
 
 ---
 
-## 4.23 生产同口径复核：多样性配置通过（2026-11-30）
+## 4.23 生产同口径复核：多样性配置通过（2026-12-02）
 
 47 条家长可见子集，`parent_mode=True`（家长专属集合），真实生成+裁判；对比旧/新生产配置：
 
@@ -593,4 +593,4 @@ docker compose --profile scheduler up -d scheduler
 
 通过线全部满足：hit@5 **+10.64pp**、加权 completeness **+3.7%**、拒答率 **-2.13pp**、faithfulness 持平。completeness 单看略低 0.085（在 -0.1 容差内），但拒答更少，整体覆盖率更高。
 
-**结论**：`parent_service` 保持新配置（版本 12）；生产同口径证据补齐。
+**结论**：`parent_service` 保持新配置（版本 12）；生产同口径证据补齐。2026-12-02 已重建并重启 backend 镜像，核验运行容器包含多样性选择器与父块回填开关；数据库配置仍为 `parent_chunk_size=0`，`parent_service` 仍为 t6/cap2/d5/r0.6。镜像不包含 pytest 和测试目录，临时复制测试文件后用容器内 Python 执行 15 条断言（其中 2 条实际调用 `retrieve` 并模拟集合查询），全部通过。
