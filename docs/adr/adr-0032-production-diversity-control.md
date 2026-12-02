@@ -44,6 +44,15 @@ P1 检索-only A/B 发现：生产 `per_doc_cap=2` / top5 让同文档多个分�
 
 结论：新配置比原生产 cap2/t5 全面占优，且上下文消耗仍低于 cap=1 参考值（828 字符）。
 
+## 生产同口径复核（parent_mode=True，47 条家长可见子集）
+
+| 配置 | hit@5 | completeness | faithfulness | 拒答率 | 加权 completeness | ctx chars |
+| --- | --- | --- | --- | --- | --- | --- |
+| old_prod（cap2/t5/d0） | 0.7447 | 4.1064 | 4.8723 | 0.6383 | 1.4853 | 808 |
+| **new_prod（cap2/t6/d5/r0.6）** | **0.8511** | 4.0213 | 4.8723 | **0.6170** | **1.5402** | 1045 |
+
+生产同口径证据与原 R3（parent_mode=False 系统集合）方向一致：hit@5 +10.64pp、加权 completeness +3.7%、拒答率 -2.13pp，通过全部放行标准。`parent_service` 保持新配置。
+
 ## 不做的事
 
 - 不改评测口径（cap=1 / top5 保持不变，跨版本可比）；

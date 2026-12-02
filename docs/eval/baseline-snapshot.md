@@ -579,3 +579,18 @@ docker compose --profile scheduler up -d scheduler
 `retrieve` 增加 `parent_split_enabled = parent_chunk_size > 0` 判断：配置回滚后不再回填旧 metadata 的 `parent_text`。验证回滚后 `parent_filled_hits=0`、上下文回到 1437 字符。
 
 后续仅对超长文档（如 `家长常见540问`）按文档粒度尝试父块，且必须先过子集 A/B，否则保持关闭。详见 `docs/eval/parent-split-evaluation-plan.md` 第 9 节。
+
+---
+
+## 4.23 生产同口径复核：多样性配置通过（2026-11-30）
+
+47 条家长可见子集，`parent_mode=True`（家长专属集合），真实生成+裁判；对比旧/新生产配置：
+
+| 配置 | hit@5 | completeness | faithfulness | 拒答率 | 加权 completeness | ctx chars |
+| --- | --- | --- | --- | --- | --- | --- |
+| old_prod（cap2/t5/d0） | 0.7447 | 4.1064 | 4.8723 | 0.6383 | 1.4853 | 808 |
+| **new_prod（cap2/t6/d5/r0.6）** | **0.8511** | 4.0213 | 4.8723 | **0.6170** | **1.5402** | 1045 |
+
+通过线全部满足：hit@5 **+10.64pp**、加权 completeness **+3.7%**、拒答率 **-2.13pp**、faithfulness 持平。completeness 单看略低 0.085（在 -0.1 容差内），但拒答更少，整体覆盖率更高。
+
+**结论**：`parent_service` 保持新配置（版本 12）；生产同口径证据补齐。
