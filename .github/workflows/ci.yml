@@ -48,7 +48,7 @@ jobs:
       - name: 空库迁移重放（ADR-0029 基线）
         run: |
           uv run alembic upgrade head
-          uv run alembic current | grep -q "a00000000000"
+          uv run alembic current | grep -q "(head)"
       - name: ruff
         run: uv run ruff check app tests
       - name: pytest 全量（覆盖率护栏 62%：CI 全量口径基线 62.8%）

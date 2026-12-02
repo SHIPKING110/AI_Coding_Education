@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { RouterLink, useRouter } from 'vue-router'
+import { RouterLink } from 'vue-router'
 
 import EvaluationDetailDialog from '@/components/EvaluationDetailDialog.vue'
 import NotificationDetailDialog from '@/components/NotificationDetailDialog.vue'
@@ -19,7 +19,6 @@ import {
 import { useClientStore } from '@/stores/client'
 
 const store = useClientStore()
-const router = useRouter()
 
 const items = ref<NotificationOut[]>([])
 const total = ref(0)

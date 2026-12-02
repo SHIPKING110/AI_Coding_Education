@@ -199,35 +199,6 @@ function toggleNotiPop() {
 }
 
 /** 通知点击：submission_submitted 精确跳转到该学生的提交并自动打开批改弹窗 */
-async function onNotiClick(n: NotificationOut) {
-  if (!n.read_at) {
-    try {
-      await markNotificationRead(n.id)
-      unreadCount.value = Math.max(0, unreadCount.value - 1)
-      n.read_at = new Date().toISOString()
-    } catch {
-      // 忽略已读失败
-    }
-  }
-  showNotiPop.value = false
-  const data = (n.data ?? {}) as Record<string, unknown>
-  if (n.type !== SUBMISSION_TYPE) return
-  if (typeof data.assignment_id !== 'string' || !data.assignment_id) return
-  const query: Record<string, string> = {}
-  // 精确提交（新通知才有；老通知无 submission_id 时退化为只进批改列表）
-  if (typeof data.submission_id === 'string' && data.submission_id) {
-    query.submission = data.submission_id
-  }
-  if (typeof data.student_id === 'string' && data.student_id) {
-    query.student = data.student_id
-  }
-  // 已处理/已失效的通知：不再带精确参数，只进批改列表（避免第二次点击报「加载提交失败」）
-  if (notiState(n) !== 'todo') {
-    router.push({ path: `/assignments/${data.assignment_id}/submissions` })
-    return
-  }
-  router.push({ path: `/assignments/${data.assignment_id}/submissions`, query })
-}
 
 /** 通知类型 → 商务风 SVG 图标路径（24x24 线性图标，1.8px 描边） */
 const NOTI_ICON_PATHS: Record<string, string> = {
