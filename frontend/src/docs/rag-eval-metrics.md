@@ -1,6 +1,8 @@
 # 评测指标解读与判读手册
 
 > 适用页面：后台管理 → 评测（`/rag/eval`）、链路（`/rag/traces`）。本文解释每个指标「是什么、怎么算、多少算好、不达标先查哪里」，与 `rag-eval-spec`（导入规格）配套使用。所有指标均为**单次运行的统计口径**，冻结集（`split=frozen`）是最终判据。
+>
+> 检索调优、多样性控制与 2026-11 生产基线见 [`/docs/rag-retrieval-tuning`](/docs/rag-retrieval-tuning)。
 
 ## 一、指标分层总览
 

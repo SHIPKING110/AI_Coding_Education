@@ -116,6 +116,7 @@ const REGISTRY: DocMeta[] = [
     group: '后台管理',
     keywords: '指标 hit mrr ndcg recall 忠实度 完整性 kappa 闸门 阈值 判读 bad case',
   },
+  { slug: 'rag-retrieval-tuning', title: 'RAG 检索调优与基线', desc: '多样性控制、生产配置、A/B 证据与回滚', group: '后台管理', keywords: 'rag 检索 调优 多样性 diversity top_k per_doc_cap 基线 回滚' },
   { slug: 'usage-cost', title: '用量与成本', desc: '计价、归属、预算告警与月度对账', group: '后台管理' },
   { slug: 'api', title: '接口约定', desc: '鉴权、分页、错误码与请求示例', group: '研发' },
   { slug: 'ops', title: '部署与运维', desc: '容器、迁移、备份、排障与安全', group: '研发' },
