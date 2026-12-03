@@ -2,9 +2,9 @@
 
 > 面向少儿编程培训机构的一体化教务与 AI 助手平台：把课后反馈、周期报告、学员评估、家长会 PPT、AI 习题、知识库检索与用量成本，收进同一套系统。
 
-![系统首页](docs/screenshots/overview.png)
+![系统登录页](docs/screenshots/overview.png)
 
-> 当前仓库已有部分管理端截图。教师端、家长端截图仍待采集；下方清单按实际路由列出完整页面与缺图状态，不使用虚构截图占位。
+> 当前仓库已收录 52 张界面截图：管理端基础 8 张、教师端 19 张、家长端 12 张、管理员后台 11 张、通用入口 2 张，全部链接可直接预览。`overview.png` 实为登录页截图（系统无独立首页，`/` 重定向到 `/students`）；独立的 `/login` 页面见 [login.png](docs/screenshots/login.png)。
 
 ## 核心能力
 
@@ -46,7 +46,7 @@
 
 ## 截图目录
 
-文件统一放在 `docs/screenshots/`，以下目录覆盖路由中实际存在的教师端和家长端页面。待补链接在对应 PNG 放入 `docs/screenshots/` 前暂不可打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。后续补齐管理员/通用图片后，再统一提交并把状态改为“已有”。
+文件统一放在 `docs/screenshots/`，以下目录覆盖路由中实际存在的教师端和家长端页面，全部链接已可打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。
 
 ### 教师端（`AdminLayout`；建议 1600×900）
 
@@ -155,29 +155,29 @@
 | 页面 / 场景 | 路由 | 截图文件 | 状态 |
 | --- | --- | --- | --- |
 | 管理端概览 | `/` → `/students` | [overview.png](docs/screenshots/overview.png) | 已有 |
-| 权限管理（仅管理员） | `/permissions` | [admin-permissions.png](docs/screenshots/admin-permissions.png) | 待补 |
-| 后台管理概览 | `/rag/overview` | [admin-rag-overview.png](docs/screenshots/admin-rag-overview.png) | 待补 |
-| 资产 | `/rag/assets` | [admin-rag-assets.png](docs/screenshots/admin-rag-assets.png) | 待补 |
-| 检索追踪 | `/rag/traces` | [admin-rag-traces.png](docs/screenshots/admin-rag-traces.png) | 待补 |
-| 任务 | `/rag/runs` | [admin-rag-runs.png](docs/screenshots/admin-rag-runs.png) | 待补 |
-| 会话 | `/rag/sessions` | [admin-rag-sessions.png](docs/screenshots/admin-rag-sessions.png) | 待补 |
-| 家长会话 | `/rag/parent-sessions` | [admin-rag-parent-sessions.png](docs/screenshots/admin-rag-parent-sessions.png) | 待补 |
-| 路由 | `/rag/routes` | [admin-rag-routes.png](docs/screenshots/admin-rag-routes.png) | 待补 |
+| 权限管理（仅管理员） | `/permissions` | [admin-permissions.png](docs/screenshots/admin-permissions.png) | 已有 |
+| 后台管理概览 | `/rag/overview` | [admin-rag-overview.png](docs/screenshots/admin-rag-overview.png) | 已有 |
+| 资产 | `/rag/assets` | [admin-rag-assets.png](docs/screenshots/admin-rag-assets.png) | 已有 |
+| 检索追踪 | `/rag/traces` | [admin-rag-traces.png](docs/screenshots/admin-rag-traces.png) | 已有 |
+| 任务 | `/rag/runs` | [admin-rag-runs.png](docs/screenshots/admin-rag-runs.png) | 已有 |
+| 会话 | `/rag/sessions` | [admin-rag-sessions.png](docs/screenshots/admin-rag-sessions.png) | 已有 |
+| 家长会话 | `/rag/parent-sessions` | [admin-rag-parent-sessions.png](docs/screenshots/admin-rag-parent-sessions.png) | 已有 |
+| 路由 | `/rag/routes` | [admin-rag-routes.png](docs/screenshots/admin-rag-routes.png) | 已有 |
 | 评测 | `/rag/eval` | [rag-eval.png](docs/screenshots/rag-eval.png) | 已有 |
-| Agent 评测 | `/rag/agent-eval` | [admin-rag-agent-eval.png](docs/screenshots/admin-rag-agent-eval.png) | 待补 |
-| RAG 设置 | `/rag/settings` | [admin-rag-settings.png](docs/screenshots/admin-rag-settings.png) | 待补 |
+| Agent 评测 | `/rag/agent-eval` | [admin-rag-agent-eval.png](docs/screenshots/admin-rag-agent-eval.png) | 已有 |
+| RAG 设置 | `/rag/settings` | [admin-rag-settings.png](docs/screenshots/admin-rag-settings.png) | 已有 |
 | 用量与成本（管理员/教务） | `/usage` | [usage.png](docs/screenshots/usage.png) | 已有 |
-| 个性化设置（仅管理员） | `/personalize` | [admin-personalize.png](docs/screenshots/admin-personalize.png) | 待补 |
+| 个性化设置（仅管理员） | `/personalize` | [admin-personalize.png](docs/screenshots/admin-personalize.png) | 已有 |
 | 开发文档（管理员/教务） | `/docs/:slug` | [docs.png](docs/screenshots/docs.png) | 已有 |
 
 ### 通用入口与分享（建议 1600×900）
 
 | 页面 / 场景 | 路由 | 截图文件 | 状态 |
 | --- | --- | --- | --- |
-| 登录页（选择教师或家长账号） | `/login` | [login.png](docs/screenshots/login.png) | 待补 |
-| Agent 对话分享 | `/share/:token` | [shared-conversation.png](docs/screenshots/shared-conversation.png) | 待补 |
+| 登录页（选择教师或家长账号） | `/login` | [login.png](docs/screenshots/login.png) | 已有 |
+| Agent 对话分享 | `/share/:token` | [shared-conversation.png](docs/screenshots/shared-conversation.png) | 已有 |
 
-上表的图片路径已全部预填；教师端和家长端的图片已就绪，管理员/通用条目仍待补图。待补链接在对应 PNG 放入 `docs/screenshots/` 前暂不可打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。待补齐剩余图片后再统一提交，并把对应状态改为“已有”。
+上表的图片路径已全部预填，全部链接可直接打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。
 
 ## 技术栈
 
