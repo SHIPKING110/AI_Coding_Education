@@ -15,7 +15,6 @@ from sqlalchemy.orm import Session
 
 from app.models.user import User
 from app.services import llm
-from app.services.llm import LLMConfigError
 from app.services.llm_context import use_teacher_llm
 
 _GRADE_SYSTEM = "你是一名严格的少儿编程阅卷老师，只输出 JSON，不要输出其它内容。"
@@ -57,7 +56,7 @@ def grade_programming(
         f"满分 {max_score} 分。核心逻辑满足题意即可判 correct=true（实现方式不同不影响）；"
         "逻辑有误但部分正确可给部分分（correct=false）。feedback 限 2 句以内，指出对错与改进点。"
     )
-    with use_teacher_llm(db, user.id, "assignment") as resolved:
+    with use_teacher_llm(db, user.id, "assignment"):
         raw = llm.invoke_text(system=_GRADE_SYSTEM, prompt=prompt, temperature=0.0, timeout=90)
     data = _parse(raw)
     try:
