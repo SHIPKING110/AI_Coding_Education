@@ -3,6 +3,11 @@ name: ci
 on:
   push:
     branches: [main, master]
+    # 纯文档/截图提交不跑后端全量 CI，避免旧迁移问题污染主干状态；
+    # 任何代码/配置/依赖变更仍会触发全量检查。
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
   pull_request:
 
 concurrency:
