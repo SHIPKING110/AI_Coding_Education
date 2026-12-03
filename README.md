@@ -34,7 +34,7 @@
 
 ## 系统截图
 
-当前仓库已收录 39 张界面截图：管理端基础 8 张、教师端 19 张、家长端 12 张；管理员后台与通用入口仍有 13 张待补。截图已按路由实际页面编列，下方的“已有”链接可直接预览，“待补”表示文件尚未放入 `docs/screenshots/`，并非页面未实现。
+当前仓库已收录 52 张界面截图：管理端基础 8 张、教师端 19 张、家长端 12 张、管理员后台 11 张、通用入口 2 张，全部链接可直接预览。
 
 管理端已收录的界面（教师是否可见由权限决定）：
 
@@ -42,7 +42,7 @@
 | --- | --- | --- | --- |
 | ![学员管理](docs/screenshots/students.png) | ![排课与考勤](docs/screenshots/schedules.png) | ![课后反馈](docs/screenshots/feedbacks.png) | ![学员评估](docs/screenshots/evaluations.png) |
 
-后台管理：[评测截图](docs/screenshots/rag-eval.png) · [用量与成本截图](docs/screenshots/usage.png) · [开发文档截图](docs/screenshots/docs.png)。`overview.png` 为管理端概览截图；`/` 实际重定向到 `/students`，并非独立首页路由。
+后台管理：[评测截图](docs/screenshots/rag-eval.png) · [用量与成本截图](docs/screenshots/usage.png) · [开发文档截图](docs/screenshots/docs.png)。`overview.png` 实为**登录页截图**（系统无独立首页，`/` 重定向到 `/students`）；独立的 `/login` 页面见 [login.png](docs/screenshots/login.png)。
 
 ## 截图目录
 
@@ -98,7 +98,7 @@
 `/client/*` 也供学员使用；上述目录以**家长身份**采集。客户端底部导航只显示“首页 / 题库 / 我的”，其余页面由站内入口进入；家长专属的服务、课时包、订单不要用学员账号拍摄。
 
 <details>
-<summary>教师端截图预览（待补齐后自动显示）</summary>
+<summary>教师端截图预览（全部已到齐，可直接预览）</summary>
 
 #### 学员管理、催缴与招生
 ![学员管理](docs/screenshots/students.png)
@@ -133,7 +133,7 @@
 </details>
 
 <details>
-<summary>家长端截图预览（待补齐后自动显示）</summary>
+<summary>家长端截图预览（全部已到齐，可直接预览）</summary>
 
 ![家长首页](docs/screenshots/parent-home.png)
 ![家长个人信息](docs/screenshots/parent-profile.png)
@@ -205,34 +205,86 @@
 - **RAG 工程**：Embedding 指纹分片、两阶段检索、Rerank 熔断、家长独立检索域；文档级多样性控制（top_k=6 + per_doc_cap=2 + diversity floor）、版本化评测锚点与离线回归；父子切分保留开关（默认关闭）
 - **可观测与成本**：span 全链路追踪 + 异步用量记账 + 版本化计价与月度对账
 
-## 快速开始
+## 快速部署与配置
 
-### 后端
+### 1. 环境准备
+
+| 层 | 要求 |
+| --- | --- |
+| 后端 | Python 3.13+、uv |
+| 前端 | Node.js 18+、npm/pnpm |
+| 数据库 | PostgreSQL 16+（本地开发自备；Docker 部署由 compose 自动提供） |
+
+### 2. 配置文件（先改后启动）
+
+复制模板并按环境填写，**切勿将真实 `.env`/`.env.prod` 提交到版本库**：
+
+```bash
+cp backend/.env.example backend/.env
+cp .env.prod.example .env.prod
+```
+
+关键配置项：
+
+| 文件 | 配置项 | 说明 |
+| --- | --- | --- |
+| backend/.env | `DATABASE_URL` | 本地数据库连接串，默认 `postgresql+psycopg://postgres:postgres@localhost:5432/child_code` |
+| backend/.env | `SECRET_KEY` | 生产环境务必替换：`uv run python -c "import secrets; print(secrets.token_urlsafe(48))"` |
+| backend/.env | `LLM_API_KEY` / `LLM_BASE_URL` | AI 出题/评估所需；留空则相关功能返回兜底 |
+| .env.prod | `POSTGRES_PASSWORD` | 数据库强密码，compose 会强制校验 |
+| .env.prod | `SECRET_KEY` | 生产环境启动时强校验，不合规直接拒绝启动 |
+| .env.prod | `SEED_ADMIN_*` | 首次部署用的首个管理员账号，建好后可删除 |
+| .env.prod | `CORS_ORIGINS` | 前后端分域名部署时追加前端域名（逗号分隔） |
+
+Schema 策略：`SCHEMA_ENSURE_MODE=auto` 首次自动建表/补列；存量库完成 `alembic stamp a00000000000` 后建议切 `verify`（只读校验，不自动变更表结构）。
+
+### 3. 本地开发部署
+
+后端：
 
 ```bash
 cd backend
 uv sync --extra dev
-cp .env.example .env          # 修改 DATABASE_URL、SECRET_KEY
+cp .env.example .env            # 修改 DATABASE_URL、SECRET_KEY
 uv run alembic upgrade head
 uv run uvicorn app.main:app --reload --port 8000
 ```
 
-### 前端
+前端（另开终端）：
 
 ```bash
 cd frontend
 npm install
-npm run dev                   # http://127.0.0.1:5173，/api 代理到 8000
+npm run dev                     # http://127.0.0.1:5173，/api 代理到 8000
 ```
 
-### 容器部署
+### 4. Docker 生产部署（推荐）
 
 ```bash
-cp .env.prod.example .env.prod   # 填写 POSTGRES_PASSWORD 等
-# 本地/服务器都可用：默认 http://127.0.0.1:8080
-docker compose up -d --build
+cp .env.prod.example .env.prod    # 填写 POSTGRES_PASSWORD、SECRET_KEY 等
+docker compose up -d --build      # 默认 http://127.0.0.1:8080
 docker compose exec backend .venv/bin/python scripts/seed_admin.py
 ```
+
+服务说明：`db`（PostgreSQL 16）、`backend`（FastAPI）、`web`（前端 Nginx）。如需离线答案质量评测，另启调度服务：
+
+```bash
+docker compose build backend
+docker compose --profile scheduler up -d scheduler
+```
+
+### 5. 验证清单
+
+- [ ] 浏览器打开 `http://127.0.0.1:8080`，出现登录页
+- [ ] 用 `SEED_ADMIN_USERNAME`/`SEED_ADMIN_PASSWORD` 登录，进入后台管理
+- [ ] 后端接口文档 `http://127.0.0.1:8000/docs` 正常（本地开发模式）
+- [ ] 账号密码均为强随机，首次登录后建议立即修改
+
+### 6. 生产检索配置（已生效）
+
+- 检索路由 `parent_service`：`top_k=6 / per_doc_cap=2 / diversity_min_docs=5 / diversity_score_ratio=0.6`
+- 父子切分：`parent_chunk_size=0`（实验未通过，保留开关与 metadata，默认关闭）
+- 所有检索配置走 `rag_settings` 版本化 + 审计，可一键回滚
 
 公网部署（云服务器选择、域名/备案、宝塔反代、HTTPS、备份与排障）请看 [新手公网部署全流程](docs/deploy-beginner.md)。
 
