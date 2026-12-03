@@ -1,10 +1,10 @@
-# Child Code · 智能少儿编程教育管理系统
+# 行舟智能编程教育系统
 
 > 面向少儿编程培训机构的一体化教务与 AI 助手平台：把课后反馈、周期报告、学员评估、家长会 PPT、AI 习题、知识库检索与用量成本，收进同一套系统。
 
 ![系统首页](docs/screenshots/overview.png)
 
-> 截图占位：请将实际界面截图按下方「截图清单」命名后放入 `docs/screenshots/`，README 会自动引用。
+> 当前仓库已有部分管理端截图。教师端、家长端截图仍待采集；下方清单按实际路由列出完整页面与缺图状态，不使用虚构截图占位。
 
 ## 核心能力
 
@@ -34,41 +34,150 @@
 
 ## 系统截图
 
-### 学员管理
+当前仓库已收录 39 张界面截图：管理端基础 8 张、教师端 19 张、家长端 12 张；管理员后台与通用入口仍有 13 张待补。截图已按路由实际页面编列，下方的“已有”链接可直接预览，“待补”表示文件尚未放入 `docs/screenshots/`，并非页面未实现。
+
+管理端已收录的界面（教师是否可见由权限决定）：
+
+| 学员管理 | 排课与考勤 | 课后反馈 | 学员评估 |
+| --- | --- | --- | --- |
+| ![学员管理](docs/screenshots/students.png) | ![排课与考勤](docs/screenshots/schedules.png) | ![课后反馈](docs/screenshots/feedbacks.png) | ![学员评估](docs/screenshots/evaluations.png) |
+
+后台管理：[评测截图](docs/screenshots/rag-eval.png) · [用量与成本截图](docs/screenshots/usage.png) · [开发文档截图](docs/screenshots/docs.png)。`overview.png` 为管理端概览截图；`/` 实际重定向到 `/students`，并非独立首页路由。
+
+## 截图目录
+
+文件统一放在 `docs/screenshots/`，以下目录覆盖路由中实际存在的教师端和家长端页面。待补链接在对应 PNG 放入 `docs/screenshots/` 前暂不可打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。后续补齐管理员/通用图片后，再统一提交并把状态改为“已有”。
+
+### 教师端（`AdminLayout`；建议 1600×900）
+
+| 页面 / 场景 | 路由或入口 | 截图文件 | 状态 |
+| --- | --- | --- | --- |
+| 学员管理 | `/students` | [students.png](docs/screenshots/students.png) | 已有（共用管理端截图） |
+| 催缴名单 / 续费跟进（非侧栏入口） | `/collection` | [teacher-collection.png](docs/screenshots/teacher-collection.png) | 已有 |
+| 招生邀约 | `/invitations` | [teacher-invitations.png](docs/screenshots/teacher-invitations.png) | 已有 |
+| 班级管理 | `/classes` | [teacher-classes.png](docs/screenshots/teacher-classes.png) | 已有 |
+| 教师管理 | `/teachers` | [teacher-teachers.png](docs/screenshots/teacher-teachers.png) | 已有 |
+| 设置（需相应权限） | `/settings` | [teacher-settings.png](docs/screenshots/teacher-settings.png) | 已有 |
+| 排课与考勤 | `/schedules` | [schedules.png](docs/screenshots/schedules.png) | 已有（共用管理端截图） |
+| 排课详情 | `/schedules/:id` | [teacher-schedule-detail.png](docs/screenshots/teacher-schedule-detail.png) | 已有 |
+| 课时包管理 | `/packages` | [teacher-packages.png](docs/screenshots/teacher-packages.png) | 已有 |
+| 课后反馈 | `/feedbacks` | [feedbacks.png](docs/screenshots/feedbacks.png) | 已有（共用管理端截图） |
+| 报告·总结 | `/reports` | [teacher-reports.png](docs/screenshots/teacher-reports.png) | 已有 |
+| 总结页 | `/summaries` | [teacher-summaries.png](docs/screenshots/teacher-summaries.png) | 已有 |
+| 学员评估 / 家长会 PPT | `/evaluations` | [evaluations.png](docs/screenshots/evaluations.png) | 已有（共用管理端截图） |
+| 学员评估（指定学员） | `/students/:id/evaluations` | [teacher-student-evaluations.png](docs/screenshots/teacher-student-evaluations.png) | 已有 |
+| Agent 工作台 | `/agents` | [teacher-agents.png](docs/screenshots/teacher-agents.png) | 已有 |
+| 教学服务（需权限） | `/service` | [teacher-service.png](docs/screenshots/teacher-service.png) | 已有 |
+| AI 习题 / 作业 | `/assignments` | [teacher-assignments.png](docs/screenshots/teacher-assignments.png) | 已有 |
+| 题库 | `/question-bank` | [teacher-question-bank.png](docs/screenshots/teacher-question-bank.png) | 已有 |
+| 批改中心 | `/grading` | [teacher-grading.png](docs/screenshots/teacher-grading.png) | 已有 |
+| 提交批改 | `/assignments/:id/submissions` | [teacher-submission-grading.png](docs/screenshots/teacher-submission-grading.png) | 已有 |
+| 财务管理（需权限） | `/finance` | [teacher-finance.png](docs/screenshots/teacher-finance.png) | 已有 |
+| 个人信息 | `/profile` | [teacher-profile.png](docs/screenshots/teacher-profile.png) | 已有 |
+| 通知 | 侧栏通知铃铛（非独立路由） | [teacher-notifications.png](docs/screenshots/teacher-notifications.png) | 已有 |
+
+教师端不可进入管理员专属后台管理 `/rag/*`、权限管理 `/permissions`、用量 `/usage` 或开发文档 `/docs/*`；不要用管理员截图冒充教师权限视图。
+
+### 家长端（`ClientLayout`；建议 390×844）
+
+| 页面 / 场景 | 路由或入口 | 截图文件 | 状态 |
+| --- | --- | --- | --- |
+| 首页 / 多孩切换 | `/client/home` | [parent-home.png](docs/screenshots/parent-home.png) | 已有 |
+| 我的 / 个人信息 | `/client/profile` | [parent-profile.png](docs/screenshots/parent-profile.png) | 已有 |
+| 课后反馈 | `/client/feedbacks` | [parent-feedbacks.png](docs/screenshots/parent-feedbacks.png) | 已有 |
+| 学员评估 | `/client/evaluations` | [parent-evaluations.png](docs/screenshots/parent-evaluations.png) | 已有 |
+| 教学服务 / 家长咨询 | `/client/service` | [parent-service.png](docs/screenshots/parent-service.png) | 已有 |
+| 作业列表 | `/client/assignments` | [parent-assignments.png](docs/screenshots/parent-assignments.png) | 已有 |
+| 作业详情 | `/client/assignments/:id` | [parent-assignment-detail.png](docs/screenshots/parent-assignment-detail.png) | 已有 |
+| 题库 | `/client/question-bank` | [parent-question-bank.png](docs/screenshots/parent-question-bank.png) | 已有 |
+| 题目练习 | `/client/practice/:id` | [parent-practice.png](docs/screenshots/parent-practice.png) | 已有 |
+| 课时包 | `/client/packages` | [parent-packages.png](docs/screenshots/parent-packages.png) | 已有 |
+| 订单 | `/client/orders` | [parent-orders.png](docs/screenshots/parent-orders.png) | 已有 |
+| 消息通知 | `/client/notifications` | [parent-notifications.png](docs/screenshots/parent-notifications.png) | 已有 |
+
+`/client/*` 也供学员使用；上述目录以**家长身份**采集。客户端底部导航只显示“首页 / 题库 / 我的”，其余页面由站内入口进入；家长专属的服务、课时包、订单不要用学员账号拍摄。
+
+<details>
+<summary>教师端截图预览（待补齐后自动显示）</summary>
+
+#### 学员管理、催缴与招生
 ![学员管理](docs/screenshots/students.png)
 
-### 排课与考勤
+![催缴名单](docs/screenshots/teacher-collection.png)
+![招生邀约](docs/screenshots/teacher-invitations.png)
+![班级管理](docs/screenshots/teacher-classes.png)
+![教师管理](docs/screenshots/teacher-teachers.png)
+![教师设置](docs/screenshots/teacher-settings.png)
+
+#### 教学与服务
 ![排课与考勤](docs/screenshots/schedules.png)
-
-### 课后反馈
+![排课详情](docs/screenshots/teacher-schedule-detail.png)
+![课时包管理](docs/screenshots/teacher-packages.png)
 ![课后反馈](docs/screenshots/feedbacks.png)
-
-### 学员评估
+![报告总结](docs/screenshots/teacher-reports.png)
+![总结页](docs/screenshots/teacher-summaries.png)
 ![学员评估](docs/screenshots/evaluations.png)
+![指定学员评估](docs/screenshots/teacher-student-evaluations.png)
+![教学服务](docs/screenshots/teacher-service.png)
 
-### 后台管理 · 评测
-![RAG 评测](docs/screenshots/rag-eval.png)
+#### AI、批改与账户
+![Agent 工作台](docs/screenshots/teacher-agents.png)
+![AI 习题与作业](docs/screenshots/teacher-assignments.png)
+![题库](docs/screenshots/teacher-question-bank.png)
+![批改中心](docs/screenshots/teacher-grading.png)
+![提交批改](docs/screenshots/teacher-submission-grading.png)
+![财务管理](docs/screenshots/teacher-finance.png)
+![个人信息](docs/screenshots/teacher-profile.png)
+![通知](docs/screenshots/teacher-notifications.png)
 
-### 用量与成本
-![用量与成本](docs/screenshots/usage.png)
+</details>
 
-### 开发文档界面
-![开发文档](docs/screenshots/docs.png)
+<details>
+<summary>家长端截图预览（待补齐后自动显示）</summary>
 
-## 截图清单
+![家长首页](docs/screenshots/parent-home.png)
+![家长个人信息](docs/screenshots/parent-profile.png)
+![家长课后反馈](docs/screenshots/parent-feedbacks.png)
+![家长学员评估](docs/screenshots/parent-evaluations.png)
+![家长咨询](docs/screenshots/parent-service.png)
+![家长作业列表](docs/screenshots/parent-assignments.png)
+![家长作业详情](docs/screenshots/parent-assignment-detail.png)
+![家长题库](docs/screenshots/parent-question-bank.png)
+![家长题目练习](docs/screenshots/parent-practice.png)
+![家长课时包](docs/screenshots/parent-packages.png)
+![家长订单](docs/screenshots/parent-orders.png)
+![家长消息通知](docs/screenshots/parent-notifications.png)
 
-| 文件名 | 页面 | 建议尺寸 |
-| --- | --- | --- |
-| `overview.png` | 系统首页/工作台 | 1600×900 |
-| `students.png` | 学员管理 | 1600×900 |
-| `schedules.png` | 排课与考勤 | 1600×900 |
-| `feedbacks.png` | 课后反馈 | 1600×900 |
-| `evaluations.png` | 学员评估 | 1600×900 |
-| `rag-eval.png` | 后台管理 · 评测 | 1600×900 |
-| `usage.png` | 用量与成本 | 1600×900 |
-| `docs.png` | 开发文档 | 1600×900 |
+</details>
 
-> 放入 `docs/screenshots/` 后无需改 README；未放图片时 GitHub 显示占位说明。
+### 管理员 / 教务端（独立于教师端；建议 1600×900）
+
+| 页面 / 场景 | 路由 | 截图文件 | 状态 |
+| --- | --- | --- | --- |
+| 管理端概览 | `/` → `/students` | [overview.png](docs/screenshots/overview.png) | 已有 |
+| 权限管理（仅管理员） | `/permissions` | [admin-permissions.png](docs/screenshots/admin-permissions.png) | 待补 |
+| 后台管理概览 | `/rag/overview` | [admin-rag-overview.png](docs/screenshots/admin-rag-overview.png) | 待补 |
+| 资产 | `/rag/assets` | [admin-rag-assets.png](docs/screenshots/admin-rag-assets.png) | 待补 |
+| 检索追踪 | `/rag/traces` | [admin-rag-traces.png](docs/screenshots/admin-rag-traces.png) | 待补 |
+| 任务 | `/rag/runs` | [admin-rag-runs.png](docs/screenshots/admin-rag-runs.png) | 待补 |
+| 会话 | `/rag/sessions` | [admin-rag-sessions.png](docs/screenshots/admin-rag-sessions.png) | 待补 |
+| 家长会话 | `/rag/parent-sessions` | [admin-rag-parent-sessions.png](docs/screenshots/admin-rag-parent-sessions.png) | 待补 |
+| 路由 | `/rag/routes` | [admin-rag-routes.png](docs/screenshots/admin-rag-routes.png) | 待补 |
+| 评测 | `/rag/eval` | [rag-eval.png](docs/screenshots/rag-eval.png) | 已有 |
+| Agent 评测 | `/rag/agent-eval` | [admin-rag-agent-eval.png](docs/screenshots/admin-rag-agent-eval.png) | 待补 |
+| RAG 设置 | `/rag/settings` | [admin-rag-settings.png](docs/screenshots/admin-rag-settings.png) | 待补 |
+| 用量与成本（管理员/教务） | `/usage` | [usage.png](docs/screenshots/usage.png) | 已有 |
+| 个性化设置（仅管理员） | `/personalize` | [admin-personalize.png](docs/screenshots/admin-personalize.png) | 待补 |
+| 开发文档（管理员/教务） | `/docs/:slug` | [docs.png](docs/screenshots/docs.png) | 已有 |
+
+### 通用入口与分享（建议 1600×900）
+
+| 页面 / 场景 | 路由 | 截图文件 | 状态 |
+| --- | --- | --- | --- |
+| 登录页（选择教师或家长账号） | `/login` | [login.png](docs/screenshots/login.png) | 待补 |
+| Agent 对话分享 | `/share/:token` | [shared-conversation.png](docs/screenshots/shared-conversation.png) | 待补 |
+
+上表的图片路径已全部预填；教师端和家长端的图片已就绪，管理员/通用条目仍待补图。待补链接在对应 PNG 放入 `docs/screenshots/` 前暂不可打开。截图使用演示数据或脱敏，避免公开学员和家长隐私。待补齐剩余图片后再统一提交，并把对应状态改为“已有”。
 
 ## 技术栈
 
