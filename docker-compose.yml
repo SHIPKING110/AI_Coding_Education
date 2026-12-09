@@ -64,6 +64,25 @@ services:
       - appdata:/srv/app/data
     command: ["sh", "-lc", ".venv/bin/python -m scripts.rag_answer_eval_scheduler"]
 
+  # 每日 Agent 观测快照（observability_daily，趋势查询用；trace 仅保留 30 天）。
+  # 与 scheduler 同属 profile，按需启用：
+  #   docker compose --profile scheduler up -d obs-snapshot
+  obs-snapshot:
+    build: ./backend
+    restart: unless-stopped
+    profiles: ["scheduler"]
+    depends_on:
+      db:
+        condition: service_healthy
+    env_file:
+      - .env.prod
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-app}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-child_code}
+      UPLOAD_DIR: /srv/app/uploads
+      OBS_SNAPSHOT_AT: ${OBS_SNAPSHOT_AT:-00:05}
+      OBS_SNAPSHOT_TZ: ${OBS_SNAPSHOT_TZ:-Asia/Shanghai}
+    command: ["sh", "-lc", ".venv/bin/python -m scripts.observability_snapshot --loop"]
+
 volumes:
   pgdata:
   uploads:

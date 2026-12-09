@@ -61,6 +61,7 @@ export interface AgentEvalRun {
   model_name: string
   metrics: { overall?: AgentEvalMetrics; splits?: Record<string, AgentEvalMetrics> } | null
   gate: { gate?: string; reasons?: string[]; frozen_cases?: number } | null
+  prompt_fingerprint?: { version: number; fingerprint: string; system_sha: string; tools: number } | null
   error: string | null
   created_at: string | null
   finished_at: string | null

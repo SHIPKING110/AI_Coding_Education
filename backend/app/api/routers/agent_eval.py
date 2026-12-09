@@ -77,6 +77,7 @@ def _run_dict(x: AgentEvalRun) -> dict:
         "model_name": x.model_name or "",
         "metrics": x.metrics,
         "gate": x.gate,
+        "prompt_fingerprint": (x.eval_snapshot or {}).get("prompt_fingerprint"),
         "error": x.error,
         "created_at": _iso(x.created_at),
         "finished_at": _iso(x.finished_at),
@@ -354,6 +355,9 @@ def create_run(
         agent_id=body.agent_id or "assistant",
         model_config_id=body.model_config_id,
         model_name=model_name,
+        eval_snapshot={
+            "prompt_fingerprint": agent_eval_runner.prompt_fingerprint(body.agent_id or "assistant")
+        },
         created_by=user.id,
     )
     db.add(run)

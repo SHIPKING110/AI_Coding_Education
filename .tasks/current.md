@@ -43,6 +43,21 @@
 
 ## 进行中
 
+- [ ] **WS-OBS 可观测性与 Agent 生产指标加固（2026-12-09 立项，计划见 `docs/plan/observability-hardening.md`，决策见 ADR-0034）**
+  - [x] P0 口径与字典：ADR-0034 已落、指标字典已落；代码已按字典先行开工
+  - [x] P1 可靠性聚合（R1–R7/R9）：`app/services/observability.py` 纯函数 + `stats` 扩展（错误分型/循环率/工具健康/成本覆盖率/成本效率/采样透明度）+ `tests/test_agent_ops_stats.py`；R8（队列等待）待 P2 补任务 started_at 埋点
+  - [x] P2 `observability_daily` 快照表 + `scripts/observability_snapshot.py` + 趋势 API（模型/迁移 c00000000008/CRUD/`GET /admin/agent-ops/trend`/compose `obs-snapshot` 已完成；本机 ruff+pytest 已验证 19 例通过）
+  - [x] P3（后端）：A2「trace→评测用例」`POST /admin/agent-ops/runs/{run_id}/to-eval-case`（source=trace、同集同问幂等、admin 门禁）
+  - [x] P3（前端主体）：`RagRunsView` 新增 A1 span 瀑布（按 run 起点偏移 + parent_span_id 缩进 + error 红条）、A4 可靠性/在线质量面板（R1–R7、Q2/Q4/Q5-lite、成本覆盖率角标、采样透明度 R9）、30 天快照趋势条、G1 覆盖度/G3 闸门历史小卡、A2「存为评测用例」弹窗（评测集下拉 + 幂等结果提示）；`agentOps.ts` 补齐 trend/coverage/gate-history/to-eval-case 类型与 API
+  - [x] P3（A3 指纹）：`agent_eval_runner.prompt_fingerprint`（system prompt + 工具 schema + agent 注册信息 sha256）+ `create_run` 写入 `eval_snapshot.prompt_fingerprint`、`_run` 合并保留（防被 metrics 收尾覆盖）、`_run_dict` 暴露；单测 `test_prompt_fingerprint_stable_and_scoped`；AgentEvalView 展示指纹待补
+  - [x] P3 收尾验证：`uv run ruff check app tests` 零错误；`test_agent_ops_stats + test_agent_ops_eval_case + test_observability_snapshot` 18 例全绿；前端 `npm run build` 通过
+  - [x] 8080 部署验证：根因=Windows 检出 `entrypoint.sh` 带 CRLF（exec 报 no such file or directory），Dockerfile 构建期 `sed -i 's/\r$//'` 统一为 LF → `docker compose build backend` + `up -d backend` 成功；容器运行、alembic=c00000000008 (head)、`/api/openapi.json` 200、trend/eval-coverage/eval-gate-history 端点已注册
+  - [ ] AgentEvalView 指纹展示（后端 `eval_snapshot.prompt_fingerprint` 已落库，仅差前端展示）
+  - [x] P4（先行零成本部分）：Q2 过度拒答率 + Q5 空回答率 + Q4 用户重问率已进 `/stats`（`answer_quality`/`reask`，不调 judge 不花 token）；judge 抽样管线（Q1 无依据率/Q3 引用有效性）待 P3 UI 后做
+  - [ ] P5 业务采纳埋点（B1 草稿采纳/编辑率、B2 通知已读率、B4 WAU）
+  - [x] P6（后端部分）：G1 覆盖度 `GET /admin/agent-ops/eval-coverage`（按 agent_scope/split 的用例数与 source=trace 占比）+ G3 闸门历史 `GET /admin/agent-ops/eval-gate-history`（近 N 周 gate 分布；scope 经 join 评测集取得、run.gate 为 dict 按状态 Python 端聚合，PG JSON 列不可 GROUP BY）；3 例全绿含 gate 分布回归；G2 回流时延、G4 风险词、G5 403 面板待后续
+  - [ ] P7 OTEL 语义导出器 + 文档收尾
+
 - [x] **发布收尾（2026-11-15，完成）**
   - [x] PR #5 合并入 main（2500c5e）；本地 main 对齐（丢弃无用 tsbuildinfo checkpoint 提交）
   - [x] 打 tag **v2.0.0** 并推送；main 上 `ci`（4m38s）+ `eval-regression`（30s）推事件全绿

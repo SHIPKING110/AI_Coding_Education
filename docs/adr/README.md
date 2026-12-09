@@ -42,5 +42,6 @@
 | [ADR-0031](adr-0031-child-code-retrieval-remediation.md) | child_code 召回缺口修补策略：放弃重切块，转针对性修复 | 已采纳 |
 | [ADR-0032](adr-0032-production-diversity-control.md) | 生产检索启用顶层多样性控制（top_k=6 + per_doc_cap=2 + diversity floor） | 已采纳 |
 | [ADR-0033](adr-0033-parent-split-rejected.md) | 父子文档切分实验未通过，不启用（parent_chunk_size 回滚 0） | 已否决 |
+| [ADR-0034](adr-0034-observability-not-langfuse.md) | 暂不接入 Langfuse/LangSmith，自研观测台补强并预留导出缝 | 已采纳 |
 
 > 注：0005 / 0006 为早期合并前预留号，未单独成文（内容并入 0007/0008）。

@@ -110,6 +110,93 @@ export interface AgentOpsStats {
     pure_tool: number
     rag_plus_tool: number
   }
+  // 生产观测（R1–R7/R9、Q2/Q4/Q5-lite），口径见 app/services/observability.py
+  error_breakdown?: { code: string; runs: number }[]
+  model_calls_distribution?: Record<string, number>
+  loop?: { tool_runs: number; runs_with_cycles: number; loop_rate: number | null; threshold: number }
+  span_errors?: {
+    span_total: number
+    span_failed: number
+    span_error_rate: number | null
+    model_error_rate: number | null
+    tool_error_rate: number | null
+    span_errors: { timeout: number; rate_limit: number; provider_server: number; other: number }
+  }
+  tool_health?: { tool: string; calls: number; errors: number; error_rate: number | null; p50_ms: number | null; p95_ms: number | null }[]
+  efficiency?: {
+    costed_runs: number
+    cost_coverage_rate: number | null
+    cost_total: number
+    cost_per_success: number | null
+    tokens_total: number
+    tokens_per_success: number | null
+    output_input_ratio: number | null
+  }
+  trace_meta?: { trace_sample_rate: number; trace_sampled: boolean; trace_retention_days: number; window_days: number }
+  answer_quality?: {
+    answered_runs: number
+    empty_answers: number
+    empty_answer_rate: number | null
+    no_rag_answers: number
+    over_refusal_cases: number
+    over_refusal_rate: number | null
+  }
+  reask?: { pairs: number; repeats: number; reask_rate: number | null; threshold: number }
+}
+
+export interface AgentOpsTrendPoint {
+  date: string
+  metrics: Partial<AgentOpsStats>
+  sampled_rate: number | null
+  window_days: number
+}
+
+export interface EvalCoverageItem {
+  agent_scope: string
+  cases: number
+  trace_cases: number
+  trace_ratio: number | null
+  splits: { split: string; cases: number; trace_cases: number }[]
+}
+
+export interface EvalGateHistoryItem {
+  agent_scope: string
+  gate: string
+  runs: number
+}
+
+export async function getAgentOpsTrend(days = 30, scope = 'global'): Promise<{
+  scope: string
+  days: number
+  items: AgentOpsTrendPoint[]
+}> {
+  const { data } = await http.get('/admin/agent-ops/trend', { params: { days, scope } })
+  return data
+}
+
+export async function saveRunAsEvalCase(
+  runId: string,
+  payload: {
+    set_id: string
+    query: string
+    messages?: { role: string; content: string }[] | null
+    split?: string
+    business_criticality?: string
+    notes?: string
+  },
+): Promise<{ ok: boolean; created: boolean; case_id: string }> {
+  const { data } = await http.post(`/admin/agent-ops/runs/${runId}/to-eval-case`, payload)
+  return data
+}
+
+export async function getEvalCoverage(): Promise<{ items: EvalCoverageItem[]; total_cases: number }> {
+  const { data } = await http.get('/admin/agent-ops/eval-coverage')
+  return data
+}
+
+export async function getEvalGateHistory(weeks = 8): Promise<{ weeks: number; items: EvalGateHistoryItem[] }> {
+  const { data } = await http.get('/admin/agent-ops/eval-gate-history', { params: { weeks } })
+  return data
 }
 
 export async function listAgentRuns(params: Record<string, unknown> = {}): Promise<{

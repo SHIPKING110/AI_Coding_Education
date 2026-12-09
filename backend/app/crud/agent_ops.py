@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
@@ -301,7 +301,7 @@ def _rag_status(run: AgentRunTrace) -> str:
     return "not_needed"
 
 
-def stats(db: Session, *, since: datetime) -> dict:
+def stats(db: Session, *, since: datetime, window_days: int | None = None) -> dict:
     conds = [AgentRunTrace.created_at >= since]
     total = int(db.scalar(select(func.count()).select_from(AgentRunTrace).where(*conds)) or 0)
     ok = int(db.scalar(
@@ -512,6 +512,96 @@ def stats(db: Session, *, since: datetime) -> dict:
         select(AgentRunTrace.task_kind, func.count()).where(*conds).group_by(AgentRunTrace.task_kind)
     ).all()
 
+    # ---- 生产观测指标（R1–R7/R9，口径统一在 app/services/observability.py）----
+    from app.core.config import get_settings
+    from app.services import observability
+
+    error_rows = db.execute(
+        select(AgentRunTrace.error_code, func.count())
+        .where(*conds, AgentRunTrace.status == "error")
+        .group_by(AgentRunTrace.error_code)
+    ).all()
+    error_breakdown = [
+        {"code": (code or "unknown"), "runs": int(n or 0)}
+        for code, n in sorted(error_rows, key=lambda x: -(int(x[1] or 0)))
+    ]
+
+    model_calls_distribution = observability.model_call_distribution(
+        [int(v or 0) for v in db.scalars(select(AgentRunTrace.model_calls).where(*conds)).all()]
+    )
+
+    span_rows = db.execute(
+        select(
+            AgentRunSpan.run_id,
+            AgentRunSpan.span_type,
+            AgentRunSpan.name,
+            AgentRunSpan.status,
+            AgentRunSpan.error,
+            AgentRunSpan.latency_ms,
+        ).where(
+            AgentRunSpan.run_id.in_(run_ids_subq),
+            AgentRunSpan.span_type.in_(observability.PROBLEM_SPAN_TYPES),
+        )
+    ).all()
+    span_dicts = [
+        {
+            "run_id": rid,
+            "span_type": st,
+            "name": nm,
+            "status": status,
+            "error": err,
+            "latency_ms": lat,
+        }
+        for rid, st, nm, status, err, lat in span_rows
+    ]
+    span_errors = observability.span_error_summary(span_dicts)
+    loop = observability.loop_summary(span_dicts)
+    tools = observability.tool_health(span_dicts)
+
+    costed_runs = int(db.scalar(
+        select(func.count(func.distinct(LLMUsageEvent.run_id))).where(
+            LLMUsageEvent.run_id.in_(run_ids_subq),
+            LLMUsageEvent.priced_status == "priced",
+        )
+    ) or 0)
+    efficiency = observability.cost_efficiency(
+        total_runs=total,
+        ok_runs=ok,
+        costed_runs=costed_runs,
+        cost_total=cost,
+        tokens_in=tokens_in,
+        tokens_out=tokens_out,
+    )
+
+    settings = get_settings()
+    if window_days is None:
+        window_days = max(1, int((datetime.now(UTC) - since).days))
+    trace_meta = observability.trace_meta(
+        sample_rate=float(getattr(settings, "AGENT_RUN_TRACE_SAMPLE_RATE", 1.0)),
+        retention_days=int(getattr(settings, "AGENT_RUN_RETENTION_DAYS", 30)),
+        window_days=window_days,
+    )
+
+    # Q2/Q5-lite：零 token 回答质量（空答率 / 过度拒答率）与用户重问率
+    from app.models.agent import AgentMessage
+
+    answer_rows = db.execute(
+        select(AgentRunTrace.needs_rag, AgentMessage.content)
+        .join(AgentMessage, AgentMessage.id == AgentRunTrace.message_id)
+        .where(*conds, AgentRunTrace.status == "ok", AgentMessage.role == "assistant")
+    ).all()
+    answer_quality = observability.answer_quality(
+        [{"needs_rag": bool(nr), "content": content} for nr, content in answer_rows]
+    )
+    user_rows = db.execute(
+        select(AgentMessage.conversation_id, AgentMessage.content)
+        .where(AgentMessage.role == "user", AgentMessage.created_at >= since)
+        .order_by(AgentMessage.conversation_id.asc(), AgentMessage.created_at.asc())
+    ).all()
+    reask = observability.reask_summary(
+        [{"conversation_id": str(cid), "content": content} for cid, content in user_rows]
+    )
+
     return {
         "total_runs": total,
         "ok_runs": ok,
@@ -573,6 +663,16 @@ def stats(db: Session, *, since: datetime) -> dict:
             "pure_tool": pure_tool,
             "rag_plus_tool": rag_plus_tool,
         },
+        # 生产观测（R1–R7/R9）
+        "error_breakdown": error_breakdown,
+        "model_calls_distribution": model_calls_distribution,
+        "loop": loop,
+        "span_errors": span_errors,
+        "tool_health": tools,
+        "efficiency": efficiency,
+        "trace_meta": trace_meta,
+        "answer_quality": answer_quality,
+        "reask": reask,
     }
 
 

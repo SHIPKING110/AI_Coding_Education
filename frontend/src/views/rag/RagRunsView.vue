@@ -5,12 +5,20 @@ import PageHead from '@/components/PageHead.vue'
 import RagTabs from '@/components/RagTabs.vue'
 import {
   getAgentOpsStats,
+  getAgentOpsTrend,
   getAgentRun,
+  getEvalCoverage,
+  getEvalGateHistory,
   listAgentRuns,
+  saveRunAsEvalCase,
   type AgentOpsStats,
+  type AgentOpsTrendPoint,
   type AgentRun,
   type AgentRunSpan,
+  type EvalCoverageItem,
+  type EvalGateHistoryItem,
 } from '@/api/agentOps'
+import { listSets, type AgentEvalSet } from '@/api/agentEval'
 
 const loading = ref(false)
 const error = ref('')
@@ -21,6 +29,18 @@ const page = ref(1)
 const pageSize = 20
 const detail = ref<{ run: AgentRun; spans: AgentRunSpan[] } | null>(null)
 const detailLoading = ref(false)
+
+// 趋势（observability_daily 快照）与治理数据（G1/G3）
+const trend = ref<AgentOpsTrendPoint[]>([])
+const coverage = ref<EvalCoverageItem[]>([])
+const gateHistory = ref<EvalGateHistoryItem[]>([])
+
+// A2：把运行沉淀为评测用例
+const evalSets = ref<AgentEvalSet[]>([])
+const caseDialog = ref(false)
+const caseSaving = ref(false)
+const caseMsg = ref('')
+const caseForm = ref({ set_id: '', split: 'regression', query: '', notes: '' })
 
 const filters = ref({
   days: 7,
@@ -130,6 +150,8 @@ async function load() {
 
 async function openRun(run: AgentRun) {
   detailLoading.value = true
+  caseDialog.value = false
+  caseMsg.value = ''
   try {
     detail.value = await getAgentRun(run.run_id)
   } catch (e) {
@@ -137,6 +159,120 @@ async function openRun(run: AgentRun) {
   } finally {
     detailLoading.value = false
   }
+}
+
+// A1：span 瀑布（按 run 起点计算偏移与宽度，parent_span_id 计算缩进层级）
+const waterfall = computed(() => {
+  const d = detail.value
+  if (!d) return []
+  const toTs = (v: string | null | undefined) => (v ? new Date(v).getTime() : Number.NaN)
+  const rows = d.spans.map((s) => ({ s, st: toTs(s.started_at), en: toTs(s.ended_at) }))
+  const starts = [toTs(d.run.started_at), ...rows.map((r) => r.st)].filter((t) => !Number.isNaN(t))
+  const start = starts.length ? Math.min(...starts) : 0
+  const ends = rows
+    .map((r) => (Number.isNaN(r.en) ? r.st + (r.s.latency_ms || 0) : r.en))
+    .filter((t) => !Number.isNaN(t))
+  const total = Math.max((ends.length ? Math.max(...ends) : start + 1) - start, 1)
+  const byId = new Map(d.spans.map((s) => [s.span_id, s]))
+  const depthOf = (s: AgentRunSpan) => {
+    let depth = 0
+    let cur = s.parent_span_id ? byId.get(s.parent_span_id) : undefined
+    while (cur && depth < 6) {
+      depth += 1
+      cur = cur.parent_span_id ? byId.get(cur.parent_span_id) : undefined
+    }
+    return depth
+  }
+  return rows
+    .map(({ s, st, en }) => {
+      const latency = s.latency_ms || (Number.isNaN(en) || Number.isNaN(st) ? 0 : en - st)
+      return {
+        span: s,
+        left: Number.isNaN(st) ? 0 : ((st - start) / total) * 100,
+        width: Math.max(1.5, (latency / total) * 100),
+        depth: depthOf(s),
+      }
+    })
+    .sort((a, b) => a.left - b.left)
+})
+
+// A4：趋势（快照按日）与治理数据
+const trendPoints = computed(() =>
+  trend.value.filter((t) => t.metrics && typeof t.metrics.success_rate === 'number'),
+)
+const gateTotal = computed(() => gateHistory.value.reduce((n, x) => n + x.runs, 0))
+
+async function loadGovernance() {
+  const [t, c, g] = await Promise.allSettled([
+    getAgentOpsTrend(30),
+    getEvalCoverage(),
+    getEvalGateHistory(8),
+  ])
+  trend.value = t.status === 'fulfilled' ? t.value.items : []
+  coverage.value = c.status === 'fulfilled' ? c.value.items : []
+  gateHistory.value = g.status === 'fulfilled' ? g.value.items : []
+}
+
+// A2：存为评测用例
+function guessQuery(run: AgentRun): string {
+  const attrs = run.attributes || {}
+  for (const key of ['query', 'user_message', 'question', 'original_query']) {
+    const v = attrs[key]
+    if (typeof v === 'string' && v.trim()) return v
+  }
+  return ''
+}
+
+async function openCaseDialog(run: AgentRun) {
+  caseMsg.value = ''
+  caseForm.value = {
+    set_id: evalSets.value.find((s) => s.agent_scope === run.domain)?.id || evalSets.value[0]?.id || '',
+    split: 'regression',
+    query: guessQuery(run),
+    notes: `来自生产运行 ${run.run_id}`,
+  }
+  caseDialog.value = true
+  if (!evalSets.value.length) {
+    try {
+      evalSets.value = await listSets()
+      if (!caseForm.value.set_id) caseForm.value.set_id = evalSets.value[0]?.id || ''
+    } catch (e) {
+      caseMsg.value = e instanceof Error ? e.message : '加载评测集失败'
+    }
+  }
+}
+
+async function submitEvalCase() {
+  const run = detail.value?.run
+  if (!run) return
+  if (!caseForm.value.set_id) {
+    caseMsg.value = '请先选择评测集（可在「Agent 评测」页创建）'
+    return
+  }
+  if (!caseForm.value.query.trim()) {
+    caseMsg.value = '请填写原始问题'
+    return
+  }
+  caseSaving.value = true
+  caseMsg.value = ''
+  try {
+    const r = await saveRunAsEvalCase(run.run_id, {
+      set_id: caseForm.value.set_id,
+      query: caseForm.value.query.trim(),
+      split: caseForm.value.split,
+      notes: caseForm.value.notes,
+    })
+    caseMsg.value = r.created ? `已创建用例 ${r.case_id.slice(0, 8)}…` : `用例已存在（幂等命中）${r.case_id.slice(0, 8)}…`
+    void loadGovernance()
+  } catch (e) {
+    caseMsg.value = e instanceof Error ? e.message : '保存失败'
+  } finally {
+    caseSaving.value = false
+  }
+}
+
+function gateClass(gate: string) {
+  return gate === 'pass' ? 'active' : gate === 'fail' ? 'danger' : ''
 }
 
 const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
@@ -149,7 +285,10 @@ function applyFilters() {
   void load()
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadGovernance()
+})
 </script>
 
 <template>
@@ -188,6 +327,132 @@ onMounted(load)
         <div class="card-value">{{ ms(stats.p95_latency_ms) }}</div>
         <div class="card-sub">平均 {{ ms(stats.avg_latency_ms) }} · 输入 {{ tokens(stats.input_tokens) }} · 输出 {{ tokens(stats.output_tokens) }}</div>
         <div class="card-sub">已计价成本 {{ money(stats.cost_estimate) }}</div>
+      </div>
+    </section>
+
+    <section v-if="stats" class="panel">
+      <div class="panel-head">
+        <h3>可靠性（R1–R7）与在线质量（Q-lite）</h3>
+        <span v-if="stats.trace_meta" class="muted">
+          {{ stats.trace_meta.trace_sampled ? `采样 ${pct(stats.trace_meta.trace_sample_rate)}` : '全量采集' }} ·
+          保留 {{ stats.trace_meta.trace_retention_days }} 天 · 窗口 {{ stats.trace_meta.window_days }} 天
+        </span>
+      </div>
+      <div class="ops-grid">
+        <div>
+          <span>错误分型（R1）</span>
+          <b>{{ stats.error_runs }}</b>
+          <small v-if="stats.error_breakdown?.length">
+            <template v-for="(x, i) in stats.error_breakdown.slice(0, 4)" :key="x.code">
+              {{ i ? ' · ' : '' }}{{ x.code }} {{ x.runs }}
+            </template>
+          </small>
+          <small v-else>窗口内无错误</small>
+        </div>
+        <div>
+          <span>多次模型调用（R2）</span>
+          <b>{{ (stats.model_calls_distribution?.['2'] ?? 0) + (stats.model_calls_distribution?.['3+'] ?? 0) }}</b>
+          <small>0 次 {{ stats.model_calls_distribution?.['0'] ?? '-' }} · 1 次 {{ stats.model_calls_distribution?.['1'] ?? '-' }} · 2 次 {{ stats.model_calls_distribution?.['2'] ?? '-' }} · 3+ 次 {{ stats.model_calls_distribution?.['3+'] ?? '-' }}</small>
+        </div>
+        <div>
+          <span>工具循环率（R3）</span>
+          <b>{{ pct(stats.loop?.loop_rate) }}</b>
+          <small>{{ stats.loop?.runs_with_cycles ?? 0 }} / {{ stats.loop?.tool_runs ?? 0 }} 个含工具运行的会话 · 阈值 {{ stats.loop?.threshold ?? 3 }} 次同名</small>
+        </div>
+        <div>
+          <span>span 错误/超时/限流（R4）</span>
+          <b>{{ pct(stats.span_errors?.span_error_rate) }}</b>
+          <small>模型 {{ pct(stats.span_errors?.model_error_rate) }} · 工具 {{ pct(stats.span_errors?.tool_error_rate) }} · 超时 {{ stats.span_errors?.span_errors.timeout ?? 0 }} · 限流 {{ stats.span_errors?.span_errors.rate_limit ?? 0 }} · 5xx {{ stats.span_errors?.span_errors.provider_server ?? 0 }}</small>
+        </div>
+        <div>
+          <span>成本覆盖率（R6）</span>
+          <b>{{ pct(stats.efficiency?.cost_coverage_rate) }}</b>
+          <small>已计价 {{ stats.efficiency?.costed_runs ?? 0 }} / {{ stats.total_runs }} 次运行；未计价不计为 0</small>
+        </div>
+        <div>
+          <span>成本效率（R7）</span>
+          <b>{{ money(stats.efficiency?.cost_per_success) }}</b>
+          <small>每次成功 · {{ tokens(stats.efficiency?.tokens_per_success) }} tok/成功 · 输出/输入 {{ stats.efficiency?.output_input_ratio ?? '-' }}</small>
+        </div>
+        <div>
+          <span>空答率（Q5）</span>
+          <b>{{ pct(stats.answer_quality?.empty_answer_rate) }}</b>
+          <small>{{ stats.answer_quality?.empty_answers ?? 0 }} / {{ stats.answer_quality?.answered_runs ?? 0 }} 条已观测回复为空</small>
+        </div>
+        <div>
+          <span>过度拒答（Q2）/ 重问率（Q4）</span>
+          <b>{{ pct(stats.answer_quality?.over_refusal_rate) }} / {{ pct(stats.reask?.reask_rate) }}</b>
+          <small>无需检索却拒答 {{ stats.answer_quality?.over_refusal_cases ?? 0 }} 次 · 相邻提问相似 {{ stats.reask?.repeats ?? 0 }} / {{ stats.reask?.pairs ?? 0 }} 对（阈值 {{ stats.reask?.threshold ?? 0.9 }}）</small>
+        </div>
+      </div>
+      <div v-if="stats.tool_health?.length" class="tool-health">
+        <table class="table">
+          <thead><tr><th>工具（R5）</th><th>调用</th><th>错误率</th><th>P50</th><th>P95</th></tr></thead>
+          <tbody>
+            <tr v-for="t in stats.tool_health.slice(0, 8)" :key="t.tool">
+              <td class="mono">{{ t.tool }}</td>
+              <td>{{ t.calls }}</td>
+              <td>{{ pct(t.error_rate) }}</td>
+              <td>{{ ms(t.p50_ms) }}</td>
+              <td>{{ ms(t.p95_ms) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="metric-note">口径：错误分型按 run.error_code 分组；span 错误按 span.status/error 归类（timeout / rate_limit / 5xx / other）；成本只统计 llm_usage_events 已计价事件，覆盖率单独展示，避免把「未知成本」误读为 0。</p>
+    </section>
+
+    <section v-if="stats" class="panel">
+      <div class="panel-head">
+        <h3>生产指标趋势（observability_daily 快照 · 30 天）</h3>
+        <span class="muted">快照每日 00:05 滚动 24h；保留 400 天，突破 trace 30 天保留期</span>
+      </div>
+      <template v-if="trendPoints.length">
+        <div class="spark">
+          <div
+            v-for="p in trendPoints"
+            :key="p.date"
+            class="spark-col"
+            :title="`${p.date} · 成功率 ${pct(p.metrics.success_rate)}`"
+          >
+            <i :style="{ height: `${Math.max(4, Math.round((p.metrics.success_rate || 0) * 100))}%` }" />
+          </div>
+        </div>
+        <div class="spark-axis"><span>{{ trendPoints[0]?.date }}</span><span>{{ trendPoints[trendPoints.length - 1]?.date }}</span></div>
+        <p class="metric-note">列高 = 当日成功率；悬停查看日期。快照同时固化当周采样率，防止口径漂移后无法追溯。</p>
+      </template>
+      <p v-else class="muted">暂无快照数据：等待每日 00:05 任务，或手动执行 <code>scripts/observability_snapshot.py</code>。</p>
+    </section>
+
+    <section v-if="coverage.length || gateHistory.length" class="two-col">
+      <div class="panel">
+        <div class="panel-head"><h3>评测覆盖度（G1）</h3><span class="muted">source=trace 为生产沉淀用例</span></div>
+        <table class="table">
+          <thead><tr><th>范围</th><th>用例</th><th>trace 用例</th><th>trace 占比</th></tr></thead>
+          <tbody>
+            <tr v-for="c in coverage" :key="c.agent_scope">
+              <td>{{ c.agent_scope }}</td>
+              <td>{{ c.cases }}</td>
+              <td>{{ c.trace_cases }}</td>
+              <td>{{ pct(c.trace_ratio) }}</td>
+            </tr>
+            <tr v-if="!coverage.length"><td colspan="4" class="muted">暂无评测用例</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><h3>发版闸门历史（G3 · 近 8 周）</h3><span class="muted">共 {{ gateTotal }} 次评测运行</span></div>
+        <table class="table">
+          <thead><tr><th>范围</th><th>闸门</th><th>运行</th></tr></thead>
+          <tbody>
+            <tr v-for="g in gateHistory" :key="`${g.agent_scope}-${g.gate}`">
+              <td>{{ g.agent_scope }}</td>
+              <td><span class="tag" :class="gateClass(g.gate)">{{ g.gate }}</span></td>
+              <td>{{ g.runs }}</td>
+            </tr>
+            <tr v-if="!gateHistory.length"><td colspan="3" class="muted">窗口内暂无评测运行</td></tr>
+          </tbody>
+        </table>
       </div>
     </section>
 
@@ -318,7 +583,10 @@ onMounted(load)
     <section v-if="detail" class="panel">
       <div class="panel-head">
         <h3>运行详情 · {{ detail.run.run_id.slice(0, 12) }}</h3>
-        <button class="link-btn" @click="detail = null">收起</button>
+        <div class="head-actions">
+          <button class="btn ghost" @click="openCaseDialog(detail.run)">存为评测用例</button>
+          <button class="link-btn" @click="detail = null">收起</button>
+        </div>
       </div>
       <p v-if="detailLoading" class="muted">加载中…</p>
       <div v-else>
@@ -333,20 +601,55 @@ onMounted(load)
           <div v-if="detail.run.error_message"><span>错误</span><b class="error-text">{{ detail.run.error_message }}</b></div>
         </div>
         <div class="timeline">
-          <div v-for="s in detail.spans" :key="s.span_id" class="span" :class="s.status">
+          <div v-for="w in waterfall" :key="w.span.span_id" class="span" :class="w.span.status">
             <div class="span-head">
-              <span class="tag">{{ s.span_type }}</span>
-              <b>{{ s.name }}</b>
-              <span class="muted">{{ s.latency_ms }} ms</span>
-              <span v-if="s.model" class="muted">{{ s.model }}</span>
-              <span v-if="(s.input_tokens || 0) + (s.output_tokens || 0) > 0" class="muted">{{ tokens(s.input_tokens) }}/{{ tokens(s.output_tokens) }} tok</span>
-              <span class="tag" :class="{ active: s.status === 'ok', danger: s.status === 'error' }">{{ s.status }}</span>
+              <span class="tag">{{ w.span.span_type }}</span>
+              <b>{{ w.span.name }}</b>
+              <span class="muted">{{ w.span.latency_ms }} ms</span>
+              <span v-if="w.span.model" class="muted">{{ w.span.model }}</span>
+              <span v-if="(w.span.input_tokens || 0) + (w.span.output_tokens || 0) > 0" class="muted">{{ tokens(w.span.input_tokens) }}/{{ tokens(w.span.output_tokens) }} tok</span>
+              <span class="tag" :class="{ active: w.span.status === 'ok', danger: w.span.status === 'error' }">{{ w.span.status }}</span>
             </div>
-            <div v-if="s.summary" class="span-summary">{{ s.summary }}</div>
-            <div v-if="s.error" class="error-text">{{ s.error }}</div>
+            <div class="wf-track" :style="{ marginLeft: `${w.depth * 10}px` }">
+              <i class="wf-bar" :class="w.span.status" :style="{ left: `${w.left}%`, width: `${w.width}%` }" />
+            </div>
+            <div v-if="w.span.summary" class="span-summary">{{ w.span.summary }}</div>
+            <div v-if="w.span.error" class="error-text">{{ w.span.error }}</div>
           </div>
           <p v-if="!detail.spans.length" class="muted">暂无 span 记录</p>
         </div>
+      </div>
+      <div v-if="caseDialog" class="case-card">
+        <div class="panel-head">
+          <h3>存为评测用例（source=trace）</h3>
+          <button class="link-btn" @click="caseDialog = false">关闭</button>
+        </div>
+        <div class="case-form">
+          <label>评测集
+            <select v-model="caseForm.set_id">
+              <option value="" disabled>选择评测集</option>
+              <option v-for="s in evalSets" :key="s.id" :value="s.id">{{ s.name }}（{{ s.agent_scope }}）</option>
+            </select>
+          </label>
+          <label>切片
+            <select v-model="caseForm.split">
+              <option value="regression">regression</option>
+              <option value="frozen">frozen</option>
+              <option value="smoke">smoke</option>
+            </select>
+          </label>
+          <label class="wide">原始问题
+            <textarea v-model="caseForm.query" rows="2" placeholder="从 trace 带出或手动粘贴用户原话" />
+          </label>
+          <label class="wide">备注
+            <input v-model="caseForm.notes" type="text" placeholder="可选，默认记录来源 run_id" />
+          </label>
+        </div>
+        <div class="case-actions">
+          <button class="btn" :disabled="caseSaving" @click="submitEvalCase">{{ caseSaving ? '保存中…' : '保存用例' }}</button>
+          <span v-if="caseMsg" class="case-msg">{{ caseMsg }}</span>
+        </div>
+        <p class="metric-note">同集同问（忽略大小写）幂等去重；沉淀后的用例可在「Agent 评测」页直接运行，用于发版闸门。</p>
       </div>
     </section>
   </div>
@@ -391,4 +694,27 @@ onMounted(load)
 .span-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
 .span-summary { margin-top: 5px; color: var(--ink-3); font-size: 12px; word-break: break-all; }
 @media (max-width: 1100px) { .grid.cards { grid-template-columns: 1fr 1fr; } .two-col { grid-template-columns: 1fr; } .detail-grid { grid-template-columns: 1fr; } }
+.ops-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.ops-grid > div { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfdff; }
+.ops-grid span { color: var(--ink-3); font-size: 12px; }
+.ops-grid b { font-size: 18px; }
+.ops-grid small { color: var(--ink-3); font-size: 11px; line-height: 1.6; }
+.metric-note { margin: 10px 0 0; color: var(--ink-3); font-size: 11.5px; line-height: 1.7; background: #f8fafc; border-radius: 8px; padding: 8px 10px; }
+.tool-health { margin-top: 12px; }
+.spark { display: flex; align-items: flex-end; gap: 3px; height: 56px; padding: 4px; border: 1px solid var(--line); border-radius: 10px; background: #fbfdff; }
+.spark-col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 3px; }
+.spark-col i { display: block; width: 100%; background: linear-gradient(180deg, #34d399, #06b6d4); border-radius: 3px 3px 0 0; }
+.spark-axis { display: flex; justify-content: space-between; color: var(--ink-3); font-size: 11px; margin-top: 4px; }
+.wf-track { position: relative; height: 8px; margin-top: 6px; background: #eef2f7; border-radius: 999px; overflow: hidden; }
+.wf-bar { position: absolute; top: 0; bottom: 0; display: block; border-radius: 999px; background: var(--brand); }
+.wf-bar.error { background: #ef4444; }
+.head-actions { display: flex; align-items: center; gap: 12px; }
+.case-card { margin-top: 14px; border: 1px solid var(--line); border-radius: 12px; padding: 14px; background: #fbfdff; }
+.case-form { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.case-form label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-3); }
+.case-form label.wide { grid-column: 1 / -1; }
+.case-form select, .case-form textarea, .case-form input { padding: 7px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--ink); font-size: 12.5px; font-family: inherit; }
+.case-actions { display: flex; align-items: center; gap: 12px; margin-top: 10px; }
+.case-msg { font-size: 12px; color: var(--brand-strong); }
+@media (max-width: 1100px) { .ops-grid { grid-template-columns: 1fr 1fr; } .case-form { grid-template-columns: 1fr; } }
 </style>

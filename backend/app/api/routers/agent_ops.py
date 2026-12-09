@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import BaseModel
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.deps import require_roles
 from app.core.database import get_db
 from app.crud import agent_ops as crud
+from app.crud import observability as obs_crud
 from app.models.agent_trace import AgentRunSpan, AgentRunTrace
 from app.models.user import Role
 
@@ -170,7 +174,7 @@ def get_run(run_id: str, db: Session = Depends(get_db)) -> dict:
 @router.get("/stats")
 def get_stats(days: int = Query(7, ge=1, le=90), db: Session = Depends(get_db)) -> dict:
     since = datetime.now(UTC) - timedelta(days=days)
-    return crud.stats(db, since=since)
+    return crud.stats(db, since=since, window_days=days)
 
 
 @router.get("/sessions")
@@ -197,3 +201,155 @@ def get_session(conversation_id: str, db: Session = Depends(get_db)) -> dict:
         "messages": detail["messages"],
         "runs": [_run_out(r, usage.get(r.run_id)) for r in runs],
     }
+
+
+@router.get("/trend")
+def get_trend(
+    days: int = Query(30, ge=1, le=180),
+    scope: str = "global",
+    db: Session = Depends(get_db),
+) -> dict:
+    """观测快照趋势：每日一行（metrics 与 /stats 同源、同口径）。
+
+    数据来自 observability_daily（trace 30 天保留之外仍可查）。
+    """
+    since_day = (datetime.now(UTC) - timedelta(days=days - 1)).date()
+    rows = obs_crud.list_daily(db, since=since_day, scope=scope)
+    return {
+        "scope": scope,
+        "days": days,
+        "items": [
+            {
+                "date": r.date.isoformat(),
+                "metrics": r.metrics or {},
+                "sampled_rate": r.sampled_rate,
+                "window_days": r.window_days,
+            }
+            for r in rows
+        ],
+    }
+
+
+class EvalCaseFromRunIn(BaseModel):
+    """把运行沉淀为评测用例的入参（query 由前端从 trace 详情带入）。"""
+
+    set_id: str
+    query: str
+    messages: list[dict] | None = None
+    split: str = "regression"
+    business_criticality: str = "normal"
+    notes: str = ""
+
+
+@router.post("/runs/{run_id}/to-eval-case")
+def run_to_eval_case(run_id: str, body: EvalCaseFromRunIn, db: Session = Depends(get_db)) -> dict:
+    """排障闭环：把一次生产运行存为评测用例（source=trace，同集同问幂等去重）。"""
+    from app.models.rag_admin import AgentEvalCase, AgentEvalSet
+
+    run = crud.get_run(db, run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail="运行记录不存在")
+    try:
+        set_id = uuid.UUID(body.set_id)
+    except (ValueError, TypeError):
+        raise HTTPException(status_code=400, detail="set_id 非法")
+    eset = db.get(AgentEvalSet, set_id)
+    if eset is None:
+        raise HTTPException(status_code=404, detail="评测集不存在")
+    query = (body.query or "").strip()
+    if not query:
+        raise HTTPException(status_code=400, detail="query 不能为空")
+
+    exists = db.scalar(
+        select(AgentEvalCase).where(
+            AgentEvalCase.set_id == set_id,
+            func.lower(AgentEvalCase.query) == query.lower(),
+        )
+    )
+    if exists is not None:
+        return {"ok": True, "created": False, "case_id": str(exists.id)}
+
+    case = AgentEvalCase(
+        set_id=set_id,
+        query=query,
+        messages=body.messages,
+        expected_tools=[],
+        allowed_extra_tools=[],
+        forbidden_tools=[],
+        expect_abstain=False,
+        expected_facts=[],
+        split=body.split or "regression",
+        business_criticality=body.business_criticality or "normal",
+        notes=(body.notes or f"来自生产运行 {run_id}")[:500],
+        source="trace",
+    )
+    db.add(case)
+    db.commit()
+    db.refresh(case)
+    return {"ok": True, "created": True, "case_id": str(case.id)}
+
+
+@router.get("/eval-coverage")
+def eval_coverage(db: Session = Depends(get_db)) -> dict:
+    """G1 评测覆盖度：按 agent_scope / split 统计用例数与 trace 沉淀占比。"""
+    from app.models.rag_admin import AgentEvalCase, AgentEvalSet
+
+    rows = db.execute(
+        select(AgentEvalSet.agent_scope, AgentEvalCase.split, AgentEvalCase.source, func.count())
+        .join(AgentEvalCase, AgentEvalCase.set_id == AgentEvalSet.id)
+        .group_by(AgentEvalSet.agent_scope, AgentEvalCase.split, AgentEvalCase.source)
+    ).all()
+    by_scope: dict[str, dict] = {}
+    for scope, split, source, n in rows:
+        s = by_scope.setdefault(scope or "unknown", {"cases": 0, "trace_cases": 0, "splits": {}})
+        count = int(n or 0)
+        is_trace = (source or "manual") == "trace"
+        s["cases"] += count
+        if is_trace:
+            s["trace_cases"] += count
+        sp = s["splits"].setdefault(split or "regression", {"cases": 0, "trace_cases": 0})
+        sp["cases"] += count
+        if is_trace:
+            sp["trace_cases"] += count
+    items = []
+    for scope, s in sorted(by_scope.items()):
+        items.append(
+            {
+                "agent_scope": scope,
+                "cases": s["cases"],
+                "trace_cases": s["trace_cases"],
+                "trace_ratio": round(s["trace_cases"] / s["cases"], 4) if s["cases"] else None,
+                "splits": [
+                    {"split": k, **v} for k, v in sorted(s["splits"].items())
+                ],
+            }
+        )
+    return {"items": items, "total_cases": sum(i["cases"] for i in items)}
+
+
+@router.get("/eval-gate-history")
+def eval_gate_history(weeks: int = Query(8, ge=1, le=52), db: Session = Depends(get_db)) -> dict:
+    """G3 发版闸门历史：近 N 周评测运行的 gate 分布（pass/fail/skip/pending）。
+
+    scope 取自关联评测集（AgentEvalRun 无 agent_scope 列）；run.gate 是
+    agent_eval_gate 产出的 dict（{"gate": "pass"|"fail"|"skip", ...}），
+    PG 的 JSON 列不支持 GROUP BY，故窗口内取回后按 gate 状态在 Python 端聚合。
+    """
+    from app.models.rag_admin import AgentEvalRun, AgentEvalSet
+
+    since = datetime.now(UTC) - timedelta(weeks=weeks)
+    rows = db.execute(
+        select(AgentEvalSet.agent_scope, AgentEvalRun.gate)
+        .join(AgentEvalSet, AgentEvalRun.set_id == AgentEvalSet.id)
+        .where(AgentEvalRun.created_at >= since)
+    ).all()
+    counts: dict[tuple[str, str], int] = {}
+    for scope, gate in rows:
+        state = gate.get("gate") if isinstance(gate, dict) else None
+        key = (scope or "unknown", state or "pending")
+        counts[key] = counts.get(key, 0) + 1
+    items = [
+        {"agent_scope": scope, "gate": state, "runs": n}
+        for (scope, state), n in sorted(counts.items())
+    ]
+    return {"weeks": weeks, "items": items}

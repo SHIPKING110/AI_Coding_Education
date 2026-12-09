@@ -372,6 +372,7 @@ def _run(run_id: str) -> None:
             cases = cases[:requested_limit]
         run.total_cases = len(cases)
         run.eval_snapshot = {
+            **prev_snapshot,
             "cases": len(cases),
             "limit": requested_limit or None,
             "frozen": sum(1 for c in cases if c.split == "frozen"),
@@ -431,4 +432,53 @@ def _run(run_id: str) -> None:
         db.close()
 
 
-__all__ = ["known_tool_names", "start_run", "validate_tool_names"]
+def prompt_fingerprint(agent_id: str = "assistant") -> dict:
+    """评测运行的可归因指纹（A3）：system prompt + 工具 schema + agent 注册信息 → sha256。
+
+    改 prompt/工具后历史指标不再可比；指纹写入 run.eval_snapshot.prompt_fingerprint，
+    前端据此区分配置漂移与模型回归。纯函数（注册表均为静态定义），懒加载避免导入期负载。
+    """
+    import hashlib
+    import json
+
+    from app.services import agent_chat
+    from app.services.agent_registry import get_agent
+    from app.services.agent_tools import TOOLS_SCHEMA
+
+    try:
+        system, _user = agent_chat.build_unified_prompt(
+            agent_id=agent_id, stage="chat", user_message="", state={}, context_ref={}
+        )
+    except Exception:  # noqa: BLE001 - 指纹失败不阻断评测
+        system = ""
+
+    def _tool_parts(tool: dict) -> list[str]:
+        fn = tool.get("function") if isinstance(tool.get("function"), dict) else tool
+        params = fn.get("parameters") or fn.get("input_schema") or {}
+        return [
+            str(fn.get("name") or ""),
+            json.dumps(params, sort_keys=True, ensure_ascii=False, default=str),
+        ]
+
+    tools = sorted(_tool_parts(t) for t in TOOLS_SCHEMA if isinstance(t, dict))
+    agent = get_agent(agent_id) or {}
+    agent_meta = {k: agent.get(k) for k in ("id", "name", "capabilities", "tools") if k in agent}
+    payload = {
+        "version": 1,
+        "agent_id": agent_id,
+        "agent": agent_meta,
+        "system": system or "",
+        "tools": tools,
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8")
+    ).hexdigest()
+    return {
+        "version": 1,
+        "fingerprint": digest,
+        "system_sha": hashlib.sha256((system or "").encode("utf-8")).hexdigest()[:12],
+        "tools": len(tools),
+    }
+
+
+__all__ = ["known_tool_names", "prompt_fingerprint", "start_run", "validate_tool_names"]

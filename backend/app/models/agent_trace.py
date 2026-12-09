@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 
-from sqlalchemy import JSON, Boolean, DateTime, Float, Integer, String, Text, func
+from sqlalchemy import JSON, Boolean, Date, DateTime, Float, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -94,4 +94,28 @@ class AgentRunSpan(Base):
     )
 
 
-__all__ = ["AgentRunTrace", "AgentRunSpan"]
+class ObservabilityDaily(Base):
+    """每日观测快照：解决 trace 仅保留 30 天与长期趋势需求的矛盾。
+
+    口径：每日 00:05 触发，窗口=最近 24 小时滚动（近似自然日），
+    采样率随快照固化，避免口径漂移后无法追溯（见 docs/plan/observability-hardening.md）。
+    """
+
+    __tablename__ = "observability_daily"
+    __table_args__ = (UniqueConstraint("scope", "date", name="uq_observability_daily_scope_date"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    date: Mapped[date] = mapped_column(Date, index=True)
+    scope: Mapped[str] = mapped_column(String(64), default="global", index=True)
+    metrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    sampled_rate: Mapped[float] = mapped_column(Float, default=1.0)
+    window_days: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+__all__ = ["AgentRunTrace", "AgentRunSpan", "ObservabilityDaily"]
