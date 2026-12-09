@@ -55,7 +55,8 @@ EXPOSE 8000
 
 # 入口脚本：先跑 alembic 迁移再启动（见 entrypoint.sh 与 ADR-0029）
 COPY entrypoint.sh ./
-RUN chmod +x entrypoint.sh
+# Windows 检出可能带 CRLF；exec 会因 shebang 尾部 \r 报 "no such file or directory"，构建期统一为 LF
+RUN sed -i 's/\r$//' entrypoint.sh && chmod +x entrypoint.sh
 ENTRYPOINT ["./entrypoint.sh"]
 
 # 单 worker：AI 出题/评估任务状态在进程内存（ThreadPool + dict），多 worker 会导致
