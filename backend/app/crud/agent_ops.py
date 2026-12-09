@@ -602,6 +602,39 @@ def stats(db: Session, *, since: datetime, window_days: int | None = None) -> di
         [{"conversation_id": str(cid), "content": content} for cid, content in user_rows]
     )
 
+    # B1 业务采纳：发布时冻结在审计快照里的草稿采纳度（feedback/evaluation）
+    from app.models.audit import AuditLog
+
+    adoption_rows = db.scalars(
+        select(AuditLog.after).where(
+            AuditLog.action == "ai_draft_adoption", AuditLog.created_at >= since
+        )
+    ).all()
+    adoption = observability.adoption_summary([row or {} for row in adoption_rows])
+
+    # B2 家长触达：窗口内通知的 24h/72h 已读率
+    from app.models.notification import Notification
+
+    notif_rows = db.execute(
+        select(Notification.type, Notification.created_at, Notification.read_at).where(
+            Notification.created_at >= since
+        )
+    ).all()
+    notification_reach = observability.notification_reach(
+        [{"type": t, "created_at": c, "read_at": r} for t, c, r in notif_rows]
+    )
+
+    # B4 使用渗透：WAU / 人均生成量 / 周环比（user_id 归属的运行）
+    run_user_rows = db.execute(
+        select(AgentRunTrace.user_id, AgentRunTrace.created_at).where(
+            *conds, AgentRunTrace.user_id.is_not(None)
+        )
+    ).all()
+    usage_penetration = observability.weekly_active_users(
+        [{"user_id": str(uid), "created_at": created} for uid, created in run_user_rows],
+        now=datetime.now(UTC),
+    )
+
     return {
         "total_runs": total,
         "ok_runs": ok,
@@ -673,6 +706,9 @@ def stats(db: Session, *, since: datetime, window_days: int | None = None) -> di
         "trace_meta": trace_meta,
         "answer_quality": answer_quality,
         "reask": reask,
+        "adoption": adoption,
+        "notification_reach": notification_reach,
+        "usage_penetration": usage_penetration,
     }
 
 

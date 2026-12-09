@@ -39,7 +39,8 @@ from app.schemas.evaluation import (
     EvaluationStatsOut,
     EvaluationUpdate,
 )
-from app.services import ai_tasks, llm, pdf_builder, ppt_agent, pptx_builder
+from app.services import ai_tasks, llm, observability, pdf_builder, ppt_agent, pptx_builder
+from app.services import audit as audit_service
 from app.services.llm import clean_listish_text
 from app.services.report_feedback_notify import publish_evaluation_notification
 
@@ -385,7 +386,23 @@ def publish_evaluation(
     """发布评估（FR-EV-04）：草稿 -> 已发布，并通知家长/学员账号查看。"""
     ev = _get_or_404(db, evaluation_id)
     _ensure_visible(ev, user)
+    was_published = ev.status == EvaluationStatus.PUBLISHED.value
     published = evaluation_crud.publish(db, ev)
+    # B1 业务采纳：AI 生成的评估草稿与最终发布内容的字段级差异，发布时冻结进审计快照
+    draft_content = dict((ev.ai_draft or {}).get("content") or {})
+    if not was_published and draft_content:
+        adoption = observability.draft_adoption(
+            {k: v for k, v in draft_content.items()},
+            dict(ev.content or {}),
+        )
+        audit_service.record(
+            db,
+            user,
+            "ai_draft_adoption",
+            target_type="evaluation",
+            target_id=str(ev.id),
+            after=adoption,
+        )
     student = db.get(Student, published.student_id)
     if student is not None:
         # 发布时刷新周期统计快照：家长端详情弹窗/评估页直接展示出勤、课时、作业数据

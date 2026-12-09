@@ -103,6 +103,28 @@ const baseCandidates = computed(() =>
   runs.value.filter((r) => r.status === 'done' && r.id !== activeRun.value?.id),
 )
 
+// A3 配置指纹：改 prompt/工具后历史指标不可比，展示并参与对比归因
+const fingerprint = computed(() => activeRun.value?.prompt_fingerprint || null)
+const fingerprintShort = computed(() => (fingerprint.value ? fingerprint.value.fingerprint.slice(0, 12) : ''))
+const fingerprintTitle = computed(() => {
+  const f = fingerprint.value
+  if (!f) return ''
+  return [
+    `prompt/工具配置指纹（v${f.version}）`,
+    `全量：${f.fingerprint}`,
+    `system：${f.system_sha}`,
+    `工具数：${f.tools}`,
+    '改 prompt 或工具后历史指标不再可比',
+  ].join('\n')
+})
+const compareDrift = computed<'same' | 'diff' | 'unknown' | null>(() => {
+  if (!compare.value) return null
+  const now = compare.value.run?.prompt_fingerprint?.fingerprint
+  const base = compare.value.base?.prompt_fingerprint?.fingerprint
+  if (!now || !base) return 'unknown'
+  return now === base ? 'same' : 'diff'
+})
+
 let pollTimer: number | undefined
 let pollRunId = ''
 let pollBusy = false
@@ -646,6 +668,7 @@ onMounted(async () => {
               <span class="panel-title">运行详情</span>
               <span class="gate" :class="gateState">{{ gateState || '—' }}</span>
               <span class="dim">{{ activeRun.id }}</span>
+              <span v-if="fingerprint" class="tag fp" :title="fingerprintTitle">指纹 {{ fingerprintShort }}…</span>
               <span class="spacer" />
               <select v-model="baseRunId" class="sel">
                 <option value="">选择基线运行对比</option>
@@ -671,6 +694,13 @@ onMounted(async () => {
 
             <div v-if="compare" class="compare">
               <div class="panel-title">对比基线 {{ compare.base.id.slice(0, 8) }}…</div>
+              <div v-if="compareDrift === 'diff'" class="fp-warn">
+                ⚠ 基线与本次的 prompt/工具指纹不同（
+                {{ compare.base.prompt_fingerprint?.fingerprint.slice(0, 8) }}… ⇢
+                {{ compare.run.prompt_fingerprint?.fingerprint.slice(0, 8) }}…），指标差异可能来自配置漂移而非模型回归
+              </div>
+              <div v-else-if="compareDrift === 'same'" class="dim">prompt/工具指纹一致，差异可归因于数据或模型</div>
+              <div v-else class="dim">基线或本次运行未记录指纹，无法判断配置是否一致</div>
               <table class="tbl small">
                 <thead><tr><th>指标</th><th>基线</th><th>本次</th><th>Δ</th></tr></thead>
                 <tbody>
@@ -853,6 +883,8 @@ onMounted(async () => {
 .tag { display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px; font-size: 11px; background: #eef2ff; color: #4338ca; }
 .tag.warn { background: #fef9c3; color: #a16207; }
 .tag.frozen { background: #fee2e2; color: #b91c1c; }
+.tag.fp { background: #eef6ff; color: #1d4ed8; font-family: ui-monospace, monospace; cursor: help; }
+.fp-warn { margin: 4px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; background: #fef9c3; color: #92400e; border: 1px solid #fde68a; }
 .gate { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; background: #f1f5f9; color: var(--ink-2); }
 .gate.pass { background: #dcfce7; color: #15803d; }
 .gate.fail { background: #fee2e2; color: #b91c1c; }

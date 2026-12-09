@@ -142,6 +142,32 @@ export interface AgentOpsStats {
     over_refusal_rate: number | null
   }
   reask?: { pairs: number; repeats: number; reask_rate: number | null; threshold: number }
+  // B 业务采纳（B1 草稿采纳 / B2 通知触达 / B4 使用渗透）
+  adoption?: {
+    total: number
+    counts: { fully: number; light: number; heavy: number; abandoned: number }
+    fully_rate: number | null
+    adopted_rate: number | null
+    avg_changed_chars_ratio: number | null
+  }
+  notification_reach?: {
+    total: number
+    read: number
+    read_rate: number | null
+    read_24h: number
+    read_24h_rate: number | null
+    read_72h: number
+    read_72h_rate: number | null
+    by_type: { type: string; total: number; read: number; read_rate: number | null }[]
+  }
+  usage_penetration?: {
+    window_days: number
+    users: number
+    runs: number
+    runs_per_user: number | null
+    users_prev_week: number
+    wow_rate: number | null
+  }
 }
 
 export interface AgentOpsTrendPoint {

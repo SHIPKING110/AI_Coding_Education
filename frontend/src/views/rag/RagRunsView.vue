@@ -404,6 +404,44 @@ onMounted(() => {
 
     <section v-if="stats" class="panel">
       <div class="panel-head">
+        <h3>业务采纳与触达（B1/B2/B4）</h3>
+        <span class="muted">AI 草稿采纳发布时冻结 · 通知已读按窗口 · WAU 近 7 天</span>
+      </div>
+      <div class="ops-grid">
+        <div>
+          <span>草稿采纳率（B1）</span>
+          <b>{{ pct(stats.adoption?.adopted_rate) }}</b>
+          <small>完全采纳 {{ stats.adoption?.counts.fully ?? 0 }} · 轻改 {{ stats.adoption?.counts.light ?? 0 }} · 重改 {{ stats.adoption?.counts.heavy ?? 0 }} · 废弃 {{ stats.adoption?.counts.abandoned ?? 0 }} / 共 {{ stats.adoption?.total ?? 0 }} 次发布</small>
+        </div>
+        <div>
+          <span>通知触达率（B2）</span>
+          <b>{{ pct(stats.notification_reach?.read_24h_rate) }} / {{ pct(stats.notification_reach?.read_72h_rate) }}</b>
+          <small>24h 已读 {{ stats.notification_reach?.read_24h ?? 0 }} · 72h 已读 {{ stats.notification_reach?.read_72h ?? 0 }} · 总已读 {{ stats.notification_reach?.read ?? 0 }} / {{ stats.notification_reach?.total ?? 0 }} 条</small>
+        </div>
+        <div>
+          <span>周活教师（B4）</span>
+          <b>{{ stats.usage_penetration?.users ?? 0 }}</b>
+          <small>近 {{ stats.usage_penetration?.window_days ?? 7 }} 天 · 人均 {{ stats.usage_penetration?.runs_per_user ?? '-' }} 次 · 周环比 {{ pct(stats.usage_penetration?.wow_rate) }}（上周 {{ stats.usage_penetration?.users_prev_week ?? 0 }}）</small>
+        </div>
+      </div>
+      <div v-if="stats.notification_reach?.by_type?.length" class="tool-health">
+        <table class="table">
+          <thead><tr><th>通知类型（B2）</th><th>发送</th><th>已读</th><th>已读率</th></tr></thead>
+          <tbody>
+            <tr v-for="n in stats.notification_reach.by_type" :key="n.type">
+              <td class="mono">{{ n.type }}</td>
+              <td>{{ n.total }}</td>
+              <td>{{ n.read }}</td>
+              <td>{{ pct(n.read_rate) }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="metric-note">口径：B1 在反馈/评估发布时按字段 diff 冻结（完全采纳=逐字段一致，轻改=改写 &lt;20%，重改、废弃分列）；B2 通知以 created_at→read_at 计时，统计窗口与页面一致；B4 仅统计有 user_id 归属的运行，避免匿名拉高活跃数。</p>
+    </section>
+
+    <section v-if="stats" class="panel">
+      <div class="panel-head">
         <h3>生产指标趋势（observability_daily 快照 · 30 天）</h3>
         <span class="muted">快照每日 00:05 滚动 24h；保留 400 天，突破 trace 30 天保留期</span>
       </div>

@@ -287,3 +287,212 @@ def test_stats_includes_production_metrics(client):
     assert body["answer_quality"]["empty_answer_rate"] is None
     assert body["reask"]["pairs"] == 0
     assert body["reask"]["reask_rate"] is None
+
+
+# ---------- P5 业务采纳埋点：纯函数 ----------
+
+
+def test_draft_adoption_categories():
+    assert observability.draft_adoption(
+        {"content": "完全一致的正文"}, {"content": "完全一致的正文"}
+    )["category"] == "fully"
+
+    assert observability.draft_adoption(
+        {"content": "项目进度顺利，下周五前完成验收"}, {"content": "项目进度顺利，下周五前完成验收。"}
+    )["category"] == "light"
+
+    heavy = observability.draft_adoption(
+        {"content": "这是一篇很长的文章，讲述了很多细节"}, {"content": "完全重写的内容，没有任何共同之处"}
+    )
+    assert heavy["category"] == "heavy"
+
+    abandoned = observability.draft_adoption(
+        {"content": "草稿正文"}, {"content": ""}
+    )
+    assert abandoned["category"] == "abandoned"
+
+    # fields 白名单：只比较指定字段
+    sel = observability.draft_adoption(
+        {"evaluation": "一样", "topic": "改了"},
+        {"evaluation": "一样", "topic": "改了别的"},
+        fields=["evaluation"],
+    )
+    assert sel["category"] == "fully"
+    assert sel["changed_fields"] == []
+    sel2 = observability.draft_adoption(
+        {"evaluation": "一样", "topic": "改了"},
+        {"evaluation": "一样", "topic": "改了别的"},
+        fields=["topic"],
+    )
+    assert sel2["category"] != "fully"
+    assert sel2["changed_fields"] == ["topic"]
+
+
+def test_adoption_summary_distribution():
+    rows = [
+        {"category": "fully", "changed_chars_ratio": 0.0},
+        {"category": "light", "changed_chars_ratio": 0.1},
+        {"category": "heavy", "changed_chars_ratio": 0.7},
+        {"category": "abandoned", "changed_chars_ratio": 1.0},
+        {"category": "unknown", "changed_chars_ratio": 0.3},  # 未知类型不计入分布
+    ]
+    out = observability.adoption_summary(rows)
+    assert out["total"] == 4
+    assert out["counts"] == {"fully": 1, "light": 1, "heavy": 1, "abandoned": 1}
+    assert out["fully_rate"] == 0.25
+    assert out["adopted_rate"] == 0.5
+    assert out["avg_changed_chars_ratio"] == 0.42
+
+    empty = observability.adoption_summary([])
+    assert empty["total"] == 0
+    assert empty["fully_rate"] is None
+    assert empty["adopted_rate"] is None
+    assert empty["avg_changed_chars_ratio"] is None
+
+
+def test_notification_reach_windows():
+    from datetime import UTC, datetime, timedelta
+
+    base = datetime.now(UTC)
+    rows = [
+        {"type": "feedback_published", "created_at": base, "read_at": base + timedelta(hours=1)},   # 24h
+        {"type": "feedback_published", "created_at": base, "read_at": base + timedelta(hours=26)}, # 72h 但非 24h
+        {"type": "assignment_published", "created_at": base, "read_at": None},                     # 未读
+        {"type": "order_confirmed", "created_at": base, "read_at": base + timedelta(hours=100)},   # 超过 72h
+    ]
+    out = observability.notification_reach(rows)
+    assert out["total"] == 4
+    assert out["read"] == 3
+    assert out["read_rate"] == 0.75
+    assert out["read_24h"] == 1
+    assert out["read_24h_rate"] == 0.25
+    assert out["read_72h"] == 2
+    assert out["read_72h_rate"] == 0.5
+    by_type = {t["type"]: t for t in out["by_type"]}
+    assert by_type["feedback_published"]["total"] == 2
+    assert by_type["feedback_published"]["read_rate"] == 1.0
+
+
+def test_weekly_active_users_window_and_wow():
+    from datetime import UTC, datetime, timedelta
+
+    now = datetime.now(UTC)
+    rows = [
+        {"user_id": "u1", "created_at": now - timedelta(days=1)},   # 本周活跃
+        {"user_id": "u2", "created_at": now - timedelta(days=2)},   # 本周活跃
+        {"user_id": "u1", "created_at": now - timedelta(days=1)},   # 同一用户多条运行
+        {"user_id": "u3", "created_at": now - timedelta(days=9)},   # 上周活跃
+        {"user_id": None, "created_at": now - timedelta(days=1)},   # 匿名运行不计入用户
+    ]
+    out = observability.weekly_active_users(rows, now=now)
+    assert out["users"] == 2
+    assert out["runs"] == 4  # 4 条落在本周窗口（含匿名）
+    assert out["runs_per_user"] == 2.0
+    assert out["users_prev_week"] == 1
+    assert out["wow_rate"] == 1.0
+
+    empty = observability.weekly_active_users([], now=now)
+    assert empty["users"] == 0
+    assert empty["runs_per_user"] is None
+    assert empty["wow_rate"] is None
+
+
+# ---------- P5 业务采纳埋点：stats 接口聚合 ----------
+
+
+@pytest.fixture()
+def db(test_engine):
+    from sqlalchemy.orm import sessionmaker
+
+    TestSession = sessionmaker(bind=test_engine)
+    return TestSession()
+
+
+def test_stats_includes_business_adoption(client, db):
+    """B1/B2/B4 统计应随 /api/admin/agent-ops/stats 一并返回。"""
+    admin_h = _register(client, "admin", "obs-b1")
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.models.agent_trace import AgentRunTrace
+    from app.models.audit import AuditLog
+    from app.models.notification import Notification, NotificationType
+    from app.models.user import User
+
+    admin_user = db.scalar(select(User).where(User.username.like("obs-b1-%")))
+    assert admin_user is not None
+
+    # B1：已采纳发布 fully/light 及废弃 abandoned 各一条（冻结进审计快照）
+    db.add_all([
+        AuditLog(actor_id=admin_user.id, actor_name=admin_user.name, actor_role=admin_user.role,
+                 action="ai_draft_adoption", target_type="feedback", target_id="f1",
+                 after={"category": "fully", "changed_chars_ratio": 0.0}),
+        AuditLog(actor_id=admin_user.id, actor_name=admin_user.name, actor_role=admin_user.role,
+                 action="ai_draft_adoption", target_type="evaluation", target_id="e1",
+                 after={"category": "light", "changed_chars_ratio": 0.1}),
+        AuditLog(actor_id=admin_user.id, actor_name=admin_user.name, actor_role=admin_user.role,
+                 action="ai_draft_adoption", target_type="feedback", target_id="f2",
+                 after={"category": "abandoned", "changed_chars_ratio": 1.0}),
+    ])
+    # B2：通知，分别在 1h/26h/100h 后读及未读（24h / 72h 窗口口径）
+    base = datetime.now(UTC)
+    db.add_all([
+        Notification(user_id=admin_user.id, type=NotificationType.FEEDBACK_PUBLISHED, title="x", content="x",
+                     read_at=base + timedelta(hours=1), created_at=base),
+        Notification(user_id=admin_user.id, type=NotificationType.FEEDBACK_PUBLISHED, title="x", content="x",
+                     read_at=base + timedelta(hours=26), created_at=base),
+        Notification(user_id=admin_user.id, type=NotificationType.ASSIGNMENT_PUBLISHED, title="x", content="x",
+                     read_at=None, created_at=base),
+        Notification(user_id=admin_user.id, type=NotificationType.ORDER_CONFIRMED, title="x", content="x",
+                     read_at=base + timedelta(hours=100), created_at=base),
+    ])
+    # B4：本周窗口内 3 条运行（u1 x2、u2 x1；另含 1 条匿名），9 天前 1 条（上周不计入本周活跃）
+    u1, u2, u3 = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    db.add_all([
+        AgentRunTrace(run_id="b4-run-1", user_id=u1, intent="knowledge_qa", rag_decision="not_applicable",
+                      task_kind="chat", status="ok", created_at=base - timedelta(days=1)),
+        AgentRunTrace(run_id="b4-run-2", user_id=u1, intent="knowledge_qa", rag_decision="not_applicable",
+                      task_kind="chat", status="ok", created_at=base - timedelta(days=2)),
+        AgentRunTrace(run_id="b4-run-3", user_id=u2, intent="knowledge_qa", rag_decision="not_applicable",
+                      task_kind="chat", status="ok", created_at=base - timedelta(days=3)),
+        AgentRunTrace(run_id="b4-run-4", user_id=None, intent="knowledge_qa", rag_decision="not_applicable",
+                      task_kind="chat", status="ok", created_at=base - timedelta(days=1)),
+        AgentRunTrace(run_id="b4-run-5", user_id=u3, intent="knowledge_qa", rag_decision="not_applicable",
+                      task_kind="chat", status="ok", created_at=base - timedelta(days=9)),
+    ])
+    db.commit()
+
+    deadline = time.time() + 5
+    body = None
+    while time.time() < deadline:
+        r = client.get("/api/admin/agent-ops/stats", headers=admin_h)
+        assert r.status_code == 200, r.text
+        body = r.json()
+        if body.get("adoption", {}).get("total", 0) >= 3 and body.get("notification_reach", {}).get("total", 0) >= 4:
+            break
+        time.sleep(0.1)
+
+    assert body is not None
+    adoption = body["adoption"]
+    assert adoption["total"] == 3
+    assert adoption["counts"]["fully"] >= 1
+    assert adoption["counts"]["light"] >= 1
+    assert adoption["counts"]["abandoned"] >= 1
+    assert adoption["adopted_rate"] == 0.6667
+
+    reach = body["notification_reach"]
+    assert reach["total"] == 4
+    assert reach["read"] == 3
+    assert reach["read_24h"] == 1
+    assert reach["read_72h"] == 2
+    by_type = {t["type"]: t for t in reach["by_type"]}
+    assert by_type["feedback_published"]["total"] == 2
+    assert by_type["feedback_published"]["read_rate"] == 1.0
+
+    usage = body["usage_penetration"]
+    assert usage["users"] == 2  # u1, u2；匿名不计入，u3 在窗口外
+    assert usage["runs"] == 3  # 本窗口内 3 条有 user_id 的运行
+    assert usage["runs_per_user"] == 1.5
+    assert usage["users_prev_week"] == 0
+    assert usage["wow_rate"] is None

@@ -29,7 +29,8 @@ from app.schemas.feedback import (
     FeedbackUpdate,
     UploadOut,
 )
-from app.services import llm
+from app.services import audit as audit_service
+from app.services import llm, observability
 
 router = APIRouter(prefix="/feedbacks", tags=["feedbacks"])
 
@@ -260,7 +261,7 @@ def update_feedback(
 def publish_feedback(
     feedback_id: uuid.UUID,
     db: Session = Depends(get_db),
-    _: User = Depends(require_roles(*FEEDBACK_ROLES)),
+    user: User = Depends(require_roles(*FEEDBACK_ROLES)),
 ) -> FeedbackOut:
     """发布（发送给家长）：草稿 -> 已发布（FR-FB-05）。"""
     fb = feedback_crud.get(db, feedback_id)
@@ -271,7 +272,22 @@ def publish_feedback(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="反馈内容为空，请至少填写课题、课堂表现、课程内容或课堂评价后再发送给家长",
         )
+    was_published = fb.status == FeedbackStatus.PUBLISHED.value
     out_fb = feedback_crud.publish(db, fb)
+    # B1 业务采纳：AI 课堂评价草稿与发布内容的差异，发布时冻结进审计快照（撤回重发不重复计）
+    draft_evaluation = str((fb.ai_draft or {}).get("evaluation") or "")
+    if not was_published and draft_evaluation.strip():
+        adoption = observability.draft_adoption(
+            {"evaluation": draft_evaluation}, {"evaluation": fb.evaluation or ""}
+        )
+        audit_service.record(
+            db,
+            user,
+            "ai_draft_adoption",
+            target_type="feedback",
+            target_id=str(fb.id),
+            after=adoption,
+        )
     # 应用内通知家长/学员（FR-FB-05 应用内推送；微信推送 OQ-01 预留）
     from app.services.report_feedback_notify import publish_feedback_notification
 

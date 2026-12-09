@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+import json
 import re
+from datetime import datetime, timedelta
 from difflib import SequenceMatcher
 from typing import Any
 
@@ -317,20 +319,206 @@ def answer_quality(
     }
 
 
+# ---------- B 业务采纳（B1 草稿采纳 / B2 通知触达 / B4 使用渗透） ----------
+
+DRAFT_ADOPTION_LIGHT_THRESHOLD = 0.2
+NOTIFICATION_REACH_WINDOWS_HOURS = (24, 72)
+
+
+def _field_text(value: Any) -> str:
+    """把字段值规整为可比较文本（列表按行拼接、字典按 JSON 键序）。"""
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value.strip()
+    if isinstance(value, (list, tuple)):
+        return "\n".join(t for t in (_field_text(v) for v in value) if t)
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, sort_keys=True)
+    return str(value).strip()
+
+
+def draft_adoption(
+    draft: dict[str, Any],
+    published: dict[str, Any],
+    *,
+    fields: list[str] | None = None,
+    light_threshold: float = DRAFT_ADOPTION_LIGHT_THRESHOLD,
+) -> dict[str, Any]:
+    """B1 AI 草稿采纳度（发布时冻结进审计快照）。
+
+    输入为同一模块的草稿快照与发布正文（键对齐的 dict）；fields 缺省时只比较
+    草稿里非空的键。分类：
+    - fully：逐字段一致（完全采纳）；
+    - light：改写字符占比 < light_threshold（轻改）；
+    - heavy：改写占比 >= light_threshold（重改）；
+    - abandoned：发布正文全空（草稿未被采用）。
+    """
+    keys = fields if fields is not None else [k for k in draft if _field_text(draft.get(k))]
+    changed_fields: list[str] = []
+    draft_parts: list[str] = []
+    published_parts: list[str] = []
+    for key in keys:
+        d = _field_text(draft.get(key))
+        p = _field_text(published.get(key))
+        draft_parts.append(d)
+        published_parts.append(p)
+        if d != p:
+            changed_fields.append(key)
+    draft_text = "\n".join(p for p in draft_parts).strip()
+    published_text = "\n".join(p for p in published_parts).strip()
+    if not published_text:
+        category = "abandoned"
+        changed_ratio = 1.0 if draft_text else 0.0
+    elif draft_text == published_text:
+        category = "fully"
+        changed_ratio = 0.0
+    else:
+        similarity = SequenceMatcher(None, draft_text, published_text).ratio()
+        changed_ratio = round(1.0 - similarity, 4)
+        category = "light" if changed_ratio < light_threshold else "heavy"
+    return {
+        "category": category,
+        "fields_compared": len(keys),
+        "changed_fields": changed_fields,
+        "changed_chars_ratio": changed_ratio,
+    }
+
+
+def adoption_summary(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    """B1 聚合：采纳分布与采纳率（fully+light 视为采纳）。rows 为 draft_adoption 输出。"""
+    counts = {"fully": 0, "light": 0, "heavy": 0, "abandoned": 0}
+    ratios: list[float] = []
+    for row in rows:
+        category = str((row or {}).get("category") or "")
+        if category in counts:
+            counts[category] += 1
+        ratio = (row or {}).get("changed_chars_ratio")
+        if isinstance(ratio, (int, float)):
+            ratios.append(float(ratio))
+    total = sum(counts.values())
+    adopted = counts["fully"] + counts["light"]
+    return {
+        "total": total,
+        "counts": counts,
+        "fully_rate": percent(counts["fully"], total),
+        "adopted_rate": percent(adopted, total),
+        "avg_changed_chars_ratio": round(sum(ratios) / len(ratios), 4) if ratios else None,
+    }
+
+
+def notification_reach(
+    rows: list[dict[str, Any]],
+    *,
+    windows_hours: tuple[int, ...] = NOTIFICATION_REACH_WINDOWS_HOURS,
+    type_limit: int = 8,
+) -> dict[str, Any]:
+    """B2 家长触达率：通知在时间窗内被打开的比例。
+
+    rows 元素：{type, created_at: datetime, read_at: datetime|None}。
+    输出总已读率、各时间窗（默认 24h/72h）已读率与按类型分布（数量降序）。
+    """
+    total = len(rows)
+    read = 0
+    within: dict[int, int] = {h: 0 for h in windows_hours}
+    by_type: dict[str, dict[str, int]] = {}
+    for row in rows:
+        typ = str(row.get("type") or "unknown")
+        bucket = by_type.setdefault(typ, {"total": 0, "read": 0})
+        bucket["total"] += 1
+        read_at = row.get("read_at")
+        if read_at is None:
+            continue
+        read += 1
+        bucket["read"] += 1
+        created_at = row.get("created_at")
+        if created_at is not None:
+            elapsed = read_at - created_at
+            for h in windows_hours:
+                if elapsed <= timedelta(hours=h):
+                    within[h] += 1
+    out: dict[str, Any] = {
+        "total": total,
+        "read": read,
+        "read_rate": percent(read, total),
+    }
+    for h in windows_hours:
+        out[f"read_{h}h"] = within[h]
+        out[f"read_{h}h_rate"] = percent(within[h], total)
+    typed = [
+        {
+            "type": t,
+            "total": v["total"],
+            "read": v["read"],
+            "read_rate": percent(v["read"], v["total"]),
+        }
+        for t, v in by_type.items()
+    ]
+    typed.sort(key=lambda x: (-x["total"], x["type"]))
+    out["by_type"] = typed[:type_limit]
+    return out
+
+
+def weekly_active_users(
+    rows: list[dict[str, Any]],
+    *,
+    now: datetime,
+    window_days: int = 7,
+) -> dict[str, Any]:
+    """B4 使用渗透：近 N 天活跃用户（WAU）、人均生成量周环比。
+
+    rows 元素：{user_id: str|None, created_at: datetime}，查询窗口需覆盖 2*N 天。
+    user_id 为空的匿名运行计入运行量但不计入活跃用户。
+    """
+    span = timedelta(days=window_days)
+    current_start = now - span
+    previous_start = now - span * 2
+    current_users: set[str] = set()
+    previous_users: set[str] = set()
+    runs_current = 0
+    for row in rows:
+        created = row.get("created_at")
+        if created is None:
+            continue
+        uid = str(row.get("user_id") or "")
+        if created >= current_start:
+            runs_current += 1
+            if uid:
+                current_users.add(uid)
+        elif created >= previous_start and uid:
+            previous_users.add(uid)
+    users = len(current_users)
+    users_prev = len(previous_users)
+    return {
+        "window_days": window_days,
+        "users": users,
+        "runs": runs_current,
+        "runs_per_user": round(runs_current / users, 2) if users else None,
+        "users_prev_week": users_prev,
+        "wow_rate": percent(users - users_prev, users_prev) if users_prev else None,
+    }
+
+
 __all__ = [
     "PROBLEM_SPAN_TYPES",
     "REASK_SIMILARITY_THRESHOLD",
     "TOOL_LOOP_THRESHOLD",
     "TOOL_SPAN_TYPES",
+    "DRAFT_ADOPTION_LIGHT_THRESHOLD",
+    "NOTIFICATION_REACH_WINDOWS_HOURS",
+    "adoption_summary",
     "answer_quality",
     "classify_span_error",
     "cost_efficiency",
+    "draft_adoption",
     "loop_summary",
     "model_call_distribution",
+    "notification_reach",
     "percent",
     "percentile",
     "reask_summary",
     "span_error_summary",
     "tool_health",
     "trace_meta",
+    "weekly_active_users",
 ]

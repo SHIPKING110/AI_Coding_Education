@@ -52,11 +52,11 @@
   - [x] P3（A3 指纹）：`agent_eval_runner.prompt_fingerprint`（system prompt + 工具 schema + agent 注册信息 sha256）+ `create_run` 写入 `eval_snapshot.prompt_fingerprint`、`_run` 合并保留（防被 metrics 收尾覆盖）、`_run_dict` 暴露；单测 `test_prompt_fingerprint_stable_and_scoped`；AgentEvalView 展示指纹待补
   - [x] P3 收尾验证：`uv run ruff check app tests` 零错误；`test_agent_ops_stats + test_agent_ops_eval_case + test_observability_snapshot` 18 例全绿；前端 `npm run build` 通过
   - [x] 8080 部署验证：根因=Windows 检出 `entrypoint.sh` 带 CRLF（exec 报 no such file or directory），Dockerfile 构建期 `sed -i 's/\r$//'` 统一为 LF → `docker compose build backend` + `up -d backend` 成功；容器运行、alembic=c00000000008 (head)、`/api/openapi.json` 200、trend/eval-coverage/eval-gate-history 端点已注册
-  - [ ] AgentEvalView 指纹展示（后端 `eval_snapshot.prompt_fingerprint` 已落库，仅差前端展示）
+  - [x] AgentEvalView 指纹展示：运行详情头「指纹 xxxx…」胶囊（tooltip 全量指纹/system sha/工具数）+ 对比基线时配置漂移提示（指纹不同=警示、一致=可归因数据/模型、缺指纹=未知）
   - [x] P4（先行零成本部分）：Q2 过度拒答率 + Q5 空回答率 + Q4 用户重问率已进 `/stats`（`answer_quality`/`reask`，不调 judge 不花 token）；judge 抽样管线（Q1 无依据率/Q3 引用有效性）待 P3 UI 后做
-  - [ ] P5 业务采纳埋点（B1 草稿采纳/编辑率、B2 通知已读率、B4 WAU）
+  - [x] P5 业务采纳埋点：B1 草稿采纳率（`observability.draft_adoption/adoption_summary` 纯函数；反馈/评估发布时字段级 diff 冻结进审计 action=`ai_draft_adoption`，fully/light<20%/heavy/abandoned 四分类，撤回重发不重复计；报告 AI 草稿未落库暂不含）+ B2 通知触达率（24h/72h 已读率 + 按类型分布）+ B4 使用渗透（WAU/人均生成量/周环比，仅 user_id 归属运行）；`/stats` 新增 `adoption`/`notification_reach`/`usage_penetration` 三组，RagRunsView 新增「业务采纳与触达」面板；`test_agent_ops_stats.py` 扩到 17 例全绿
   - [x] P6（后端部分）：G1 覆盖度 `GET /admin/agent-ops/eval-coverage`（按 agent_scope/split 的用例数与 source=trace 占比）+ G3 闸门历史 `GET /admin/agent-ops/eval-gate-history`（近 N 周 gate 分布；scope 经 join 评测集取得、run.gate 为 dict 按状态 Python 端聚合，PG JSON 列不可 GROUP BY）；3 例全绿含 gate 分布回归；G2 回流时延、G4 风险词、G5 403 面板待后续
-  - [ ] P7 OTEL 语义导出器 + 文档收尾
+  - [x] P7 OTEL 语义导出器：`scripts/export_traces.py`（run→gen_ai.agent root span + 子 span 按 OTEL GenAI 语义 NDJSON，trace_id=run_id、稳定排序幂等；`--days/--run/--out`）；文档收尾见台账/P2 计划
 
 - [x] **发布收尾（2026-11-15，完成）**
   - [x] PR #5 合并入 main（2500c5e）；本地 main 对齐（丢弃无用 tsbuildinfo checkpoint 提交）
