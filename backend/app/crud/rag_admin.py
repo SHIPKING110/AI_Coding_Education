@@ -297,6 +297,7 @@ def eval_run_to_dict(r: RagEvalRun) -> dict:
         "owner_id": str(r.owner_id) if r.owner_id else None,
         "top_k": r.top_k, "rerank": r.rerank,
         "retrieval_mode": r.retrieval_mode or "auto",
+        "route_profile": r.route_profile or "eval",
         "parent_mode": bool(r.parent_mode),
         "answer_eval": bool(r.answer_eval),
         "generation_config_id": str(r.generation_config_id) if r.generation_config_id else None,
@@ -304,6 +305,7 @@ def eval_run_to_dict(r: RagEvalRun) -> dict:
         "generation_model": r.generation_model or "",
         "judge_model": r.judge_model or "",
         "config_version": r.config_version,
+        "release_candidate": bool(r.release_candidate),
         "eval_snapshot": r.eval_snapshot,
         "metrics": r.metrics, "compare": r.compare, "error": r.error,
         "created_at": r.created_at.isoformat() if r.created_at else None,
@@ -475,10 +477,12 @@ def create_eval_run(
     generation_config_id=None, judge_config_id=None,
     generation_model: str = "", judge_model: str = "",
     retrieval_mode: str = "auto", parent_mode: bool = False,
+    route_profile: str = "eval",
 ) -> RagEvalRun:
     row = RagEvalRun(
         set_id=set_id, owner_id=owner_id, top_k=top_k, rerank=rerank,
         retrieval_mode=retrieval_mode or "auto",
+        route_profile=route_profile or "eval",
         parent_mode=bool(parent_mode),
         answer_eval=answer_eval, config_version=config_version, status="pending", created_by=created_by,
         generation_config_id=generation_config_id, judge_config_id=judge_config_id,
@@ -551,6 +555,49 @@ def clear_baseline(db: Session, set_id, operator_id) -> int:
     for row in rows:
         row.is_baseline = False
     add_audit(db, action="eval.baseline.clear", target=str(set_id),
+              detail={"cleared": len(rows)}, operator_id=operator_id)
+    db.commit()
+    return len(rows)
+
+
+def get_release_candidate_run(db: Session, set_id) -> RagEvalRun | None:
+    """同一评测集当前的发行候选运行（至多一个；ADR-0037 人工复核对象）。"""
+    stmt = (
+        select(RagEvalRun)
+        .where(RagEvalRun.set_id == set_id, RagEvalRun.release_candidate == True)  # noqa: E712
+        .order_by(desc(RagEvalRun.created_at))
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def promote_release_candidate(db: Session, run_id, operator_id) -> RagEvalRun | None:
+    """将指定运行标记为该评测集的发行候选（同集其余候选取消，仅 done 运行可标记）。"""
+    target = db.get(RagEvalRun, run_id)
+    if target is None or target.status != "done":
+        return None
+    stmt = select(RagEvalRun).where(
+        RagEvalRun.set_id == target.set_id, RagEvalRun.release_candidate == True  # noqa: E712
+    )
+    for row in db.scalars(stmt).all():
+        row.release_candidate = False
+    target.release_candidate = True
+    add_audit(db, action="eval.release_candidate.promote", target=str(run_id),
+              detail={"set_id": str(target.set_id)}, operator_id=operator_id)
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+def clear_release_candidate(db: Session, set_id, operator_id) -> int:
+    """取消该评测集的发行候选标记。返回取消数。"""
+    stmt = select(RagEvalRun).where(
+        RagEvalRun.set_id == set_id, RagEvalRun.release_candidate == True  # noqa: E712
+    )
+    rows = list(db.scalars(stmt).all())
+    for row in rows:
+        row.release_candidate = False
+    add_audit(db, action="eval.release_candidate.clear", target=str(set_id),
               detail={"cleared": len(rows)}, operator_id=operator_id)
     db.commit()
     return len(rows)

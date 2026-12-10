@@ -147,6 +147,9 @@ class RagEvalRun(Base):
     top_k: Mapped[int] = mapped_column(Integer, default=5)
     rerank: Mapped[bool] = mapped_column(Boolean, default=True)
     retrieval_mode: Mapped[str] = mapped_column(String(16), default="auto")
+    # 检索口径档案（ADR-0038）：eval=文档级评测口径（per_doc_cap=1，其余跟随 eval 路由）；
+    # prod=对齐生产教师路由 route_overrides（截断/多样性/门控/候选池），用于生产口径 A/B 复跑
+    route_profile: Mapped[str] = mapped_column(String(16), default="eval")
     # 评测口径：False=系统/教师集合；True=家长专属集合（与生产家长客服链路一致）
     parent_mode: Mapped[bool] = mapped_column(Boolean, default=False)
     answer_eval: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -163,6 +166,9 @@ class RagEvalRun(Base):
     # 基准锚点：同一评测集内标记为回归对比基准的运行（每个集至多一个）。
     # 闸门优先与基准锚点对比，避免「每次只跟上一次比」导致的缓慢退化漂移。
     is_baseline: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    # 发行候选（ADR-0037）：人工校准只对发行候选运行执行；同集至多一个，
+    # 发布闸门优先消费候选运行而非「最近一次完成」。
+    release_candidate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

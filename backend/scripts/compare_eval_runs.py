@@ -21,7 +21,6 @@ import uuid
 
 from app.core.database import SessionLocal
 from app.crud import rag_admin as crud
-from app.models.rag_admin import RagEvalRun
 from app.services import rag_evaluation
 
 
@@ -59,12 +58,12 @@ def main() -> int:
         if gate:
             state = gate.get("gate")
             if state == "fail":
-                print(f"gate: fail — " + "；".join(gate.get("reasons") or []))
+                print("gate: fail — " + "；".join(gate.get("reasons") or []))
                 return 1
             if state == "pass":
                 print("gate: pass — 冻结集/关键用例无回退，无依据回答率与异常率未超限")
                 return 0
-            print(f"gate: skip — " + "；".join(gate.get("reasons") or []))
+            print("gate: skip — " + "；".join(gate.get("reasons") or []))
             return 0
 
         # 兜底：历史运行未带 gate 字段，现场补判断

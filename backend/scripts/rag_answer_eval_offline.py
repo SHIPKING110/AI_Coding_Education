@@ -32,9 +32,9 @@ from app.core.database import SessionLocal  # noqa: E402
 from app.crud import rag_admin as crud  # noqa: E402
 from app.services import rag_evaluation  # noqa: E402
 from scripts.rag_baseline_run import (  # noqa: E402
+    _import_dataset,
     _load_dataset,
     _resolve_owner,
-    _import_dataset,
 )
 
 

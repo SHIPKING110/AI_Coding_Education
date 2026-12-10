@@ -5,8 +5,9 @@ Revises: c00000000006
 Create Date: 2026-12-02
 """
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision: str = "c00000000007"
 down_revision: str | None = "c00000000006"

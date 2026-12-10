@@ -239,6 +239,7 @@ def _build_snapshot(db: Session, run: RagEvalRun, cases: list) -> dict:
         "config": cfg,
         "top_k": run.top_k,
         "retrieval_mode": run.retrieval_mode or "auto",
+        "route_profile": str(run.route_profile or "eval"),
         "parent_mode": bool(run.parent_mode),
         "collection": collection,
         "code_version": code_version,
@@ -463,6 +464,36 @@ def _slice_metrics(cases: list[dict], field: str, value: str) -> dict:
     return evaluate_retrieval(selected, k_values=(1, 3, 5))
 
 
+def _profile_retrieval_params(db: Session, run: RagEvalRun) -> dict:
+    """检索口径档案（ADR-0038）：把「评测按什么口径检索」从硬编码改为可切换。
+
+    - eval：文档级评测指标，每文档只取一个最佳分片（per_doc_cap=1），其余跟随
+      eval 路由默认，避免同一长文档霸榜；
+    - prod：对齐生产教师路由（agent_teacher）的 route_overrides（截断上限、多样性
+      下限、相似度门控、rerank 候选池），让 A/B 复跑与真实用户对话同口径，
+      避免「评测数字与线上体验脱节」。
+
+    trace 仍打在 eval 路由上（口径参数显式传入 retrieve），不污染生产路由统计。
+    """
+    if str(run.route_profile or "eval") != "prod":
+        return {"per_doc_cap": 1}
+    from app.services import rag_settings
+
+    try:
+        cfg = rag_settings.get_config(db) or {}
+    except Exception:
+        cfg = {}
+    ov = (cfg.get("route_overrides") or {}).get("agent_teacher") or {}
+    oversample = int(ov.get("rerank_oversample", cfg.get("rerank_oversample", 0)) or 0)
+    return {
+        "per_doc_cap": int(ov.get("per_doc_cap", cfg.get("per_doc_cap", 2))),
+        "diversity_min_docs": int(ov.get("diversity_min_docs", cfg.get("diversity_min_docs", 0))),
+        "diversity_score_ratio": float(ov.get("diversity_score_ratio", cfg.get("diversity_score_ratio", 0.0))),
+        "min_similarity": ov.get("min_similarity", cfg.get("min_similarity")),
+        "oversample_override": oversample or None,
+    }
+
+
 def _run_pass(
     db: Session, run: RagEvalRun, cases: list, *, rerank: bool,
     pass_name: str, progress_state: dict,
@@ -471,6 +502,9 @@ def _run_pass(
     from app.services import rag as rag_service
     from app.services import rag_trace
 
+    # 口径档案一次解析、整个 pass 复用：prod 档案对齐生产教师路由参数，
+    # eval 档案保持文档级单分片口径（ADR-0038）
+    profile_params = _profile_retrieval_params(db, run)
     eval_cases: list[dict] = []
     rows: list[dict] = []
     total = len(cases)
@@ -500,8 +534,9 @@ def _run_pass(
                         True if run.retrieval_mode == "hybrid" else
                         False if run.retrieval_mode == "dense" else None
                     ),
-                    # 评测是文档级指标：每个文档只取一个最佳分片，避免同一长文档霸榜
-                    per_doc_cap=1,
+                    # 检索口径：由 run.route_profile 解析（eval=文档级 per_doc_cap=1；
+                    # prod=对齐生产教师路由截断/多样性/候选池），见 _profile_retrieval_params
+                    **profile_params,
                 )
         except Exception as exc:  # noqa: BLE001
             # 服务异常不是普通漏召回：保留错误状态，指标层排除该 case 分母。
@@ -842,6 +877,78 @@ GATE_ERROR_RATE_MAX = 0.001           # 检索异常率必须接近 0
 GATE_KAPPA_MIN = 0.6                  # （观察指标：ADR-0027 起不再作为闸门依据）
 GATE_KAPPA_MIN_PAIRS = 10             # 少于该样本对数不做校准判定
 
+# 复核队列矛盾判定阈值（ADR-0037 决策 2）：
+# 裁判给高分但关键词覆盖不足一半，或裁判压低分但关键词几乎全中，视为结论相斥
+QUEUE_CONFLICT_JUDGE_HIGH = 4         # 裁判 correctness ≥ 此值视为“判好”
+QUEUE_CONFLICT_JUDGE_LOW = 2          # 裁判 correctness ≤ 此值视为“判差”
+QUEUE_CONFLICT_KW_LOW = 0.5           # 判好但关键词命中率低于此值 → 矛盾
+QUEUE_CONFLICT_KW_HIGH = 0.8          # 判差但关键词命中率不低于此值 → 矛盾
+
+# 队列分组顺序：矛盾 → 低/中/高置信 → 无裁判 → 已复核（组内关键用例优先）
+_QUEUE_GROUPS = (
+    "conflict", "conflict_reviewed", "low", "mid", "high", "no_judge", "reviewed",
+)
+_QUEUE_GROUP_REASON = {
+    "conflict": "矛盾用例：关键词覆盖与裁判结论相斥",
+    "conflict_reviewed": "已复核矛盾用例（仲裁线索）",
+    "low": "裁判低置信",
+    "mid": "裁判中置信",
+    "high": "裁判高置信",
+    "no_judge": "无裁判分（纯检索运行）",
+    "reviewed": "已复核",
+}
+
+
+def _queue_group(*, judge_correctness, keyword_hit, human_score) -> str:
+    has_judge = isinstance(judge_correctness, (int, float))
+    conflict = False
+    if has_judge and isinstance(keyword_hit, (int, float)):
+        conflict = bool(
+            (judge_correctness >= QUEUE_CONFLICT_JUDGE_HIGH and keyword_hit < QUEUE_CONFLICT_KW_LOW)
+            or (judge_correctness <= QUEUE_CONFLICT_JUDGE_LOW and keyword_hit >= QUEUE_CONFLICT_KW_HIGH)
+        )
+    reviewed = human_score is not None
+    if conflict:
+        return "conflict_reviewed" if reviewed else "conflict"
+    if reviewed:
+        return "reviewed"
+    if not has_judge:
+        return "no_judge"
+    if judge_correctness <= QUEUE_CONFLICT_JUDGE_LOW:
+        return "low"
+    if judge_correctness < QUEUE_CONFLICT_JUDGE_HIGH:
+        return "mid"
+    return "high"
+
+
+def rank_review_queue(rows: list[dict]) -> list[dict]:
+    """人工复核队列排序（ADR-0037 决策 2）：矛盾用例优先，再按低/中/高置信分层。
+
+    rows 为逐条评测结果 dict（crud.eval_result_to_dict 形状）：从
+    `metrics.answer.judge.correctness` / `metrics.answer.keyword_hit` 与
+    `human_score` 计算分组；`metrics.business_criticality == "critical"` 的
+    用例在组内提前。返回浅拷贝列表，附加 priority_group / priority_reason，
+    组内其余条目保持输入顺序（稳定排序，逐条复核跳条问题不受影响）。
+    """
+    order = {g: i for i, g in enumerate(_QUEUE_GROUPS)}
+    decorated: list[tuple[int, int, int, dict]] = []
+    for idx, row in enumerate(rows):
+        metrics = row.get("metrics") if isinstance(row.get("metrics"), dict) else {}
+        answer = metrics.get("answer") if isinstance(metrics.get("answer"), dict) else {}
+        judge = answer.get("judge") if isinstance(answer.get("judge"), dict) else {}
+        group = _queue_group(
+            judge_correctness=judge.get("correctness"),
+            keyword_hit=answer.get("keyword_hit"),
+            human_score=row.get("human_score"),
+        )
+        item = dict(row)
+        item["priority_group"] = group
+        item["priority_reason"] = _QUEUE_GROUP_REASON[group]
+        critical = 0 if metrics.get("business_criticality") == "critical" else 1
+        decorated.append((order[group], critical, idx, item))
+    decorated.sort(key=lambda x: (x[0], x[1], x[2]))
+    return [x[3] for x in decorated]
+
 
 def _evaluate_calibration(report: dict | None) -> list[str]:
     """按四指标 SLA 判定人工校准（ADR-0027）；返回不达标原因列表。
@@ -1031,4 +1138,4 @@ def _llm_query(title: str, text: str) -> str | None:
         return None
 
 
-__all__ = ["start_run", "classify_bad_case", "generate_cases"]
+__all__ = ["start_run", "classify_bad_case", "generate_cases", "rank_review_queue"]

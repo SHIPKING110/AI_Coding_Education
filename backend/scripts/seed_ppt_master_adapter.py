@@ -64,8 +64,6 @@ def _find_source_bundle(db, exclude_owner=None) -> AgentSkill | None:
 
 def _zip_source(src: AgentSkill) -> bytes:
     """把源 Skill 的落盘目录打包成 zip（保持包内相对路径不变）。"""
-    from pathlib import Path
-
     root = skill_bundle.skill_dir(src.owner_id, src.id)
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:

@@ -875,6 +875,8 @@ class EvalRunIn(BaseModel):
     top_k: int = 5
     rerank: bool = True
     retrieval_mode: str = "auto"
+    # 检索口径档案（ADR-0038）：eval=文档级评测口径；prod=对齐生产教师路由 overrides
+    route_profile: str = "eval"
     # None = 跟随评测集 domain（parent_service 自动走家长专属集合）；True/False 显式覆盖
     parent_mode: bool | None = None
     answer_eval: bool = False
@@ -919,10 +921,12 @@ def create_eval_run(set_id: uuid.UUID, body: EvalRunIn, db: Session = Depends(ge
     except Exception:
         version = None
     parent_mode = rag_evaluation.effective_parent_mode(body.parent_mode, es.domain)
+    route_profile = body.route_profile if body.route_profile in ("eval", "prod") else "eval"
     run = crud.create_eval_run(
         db, set_id=set_id, owner_id=owner_id,
         top_k=max(1, min(50, body.top_k)), rerank=body.rerank,
         retrieval_mode=(body.retrieval_mode if body.retrieval_mode in ("auto", "dense", "hybrid") else "auto"),
+        route_profile=route_profile,
         parent_mode=parent_mode,
         answer_eval=body.answer_eval, config_version=version, created_by=user.id,
         generation_config_id=body.generation_config_id if body.answer_eval else None,
@@ -939,6 +943,7 @@ def create_eval_run(set_id: uuid.UUID, body: EvalRunIn, db: Session = Depends(ge
         detail={
             "set_id": str(set_id),
             "parent_mode": parent_mode,
+            "route_profile": route_profile,
             "set_domain": es.domain,
             "generation_config_id": str(body.generation_config_id) if body.answer_eval and body.generation_config_id else None,
             "judge_config_id": str(body.judge_config_id) if body.answer_eval and body.judge_config_id else None,
@@ -964,13 +969,83 @@ def eval_run_detail(run_id: uuid.UUID, db: Session = Depends(get_db)) -> dict:
     }
 
 
+@router.post("/eval/runs/{run_id}/release-candidate", dependencies=[Depends(require_teacher_permission("rag_eval_case_add", staff_allowed=False))])
+def promote_release_candidate(
+    run_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """标记发行候选运行（ADR-0037）：人工复核与发布闸门都以此运行为对象。"""
+    row = crud.promote_release_candidate(db, run_id, operator_id=user.id)
+    if row is None:
+        raise HTTPException(status_code=400, detail="仅已完成的评测运行可标记为发行候选")
+    return crud.eval_run_to_dict(row)
+
+
+@router.delete("/eval/sets/{set_id}/release-candidate", dependencies=[Depends(require_teacher_permission("rag_eval_case_add", staff_allowed=False))])
+def clear_release_candidate(
+    set_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    cleared = crud.clear_release_candidate(db, set_id, operator_id=user.id)
+    return {"ok": True, "cleared": cleared}
+
+
+@router.get("/eval/review-queue", dependencies=[Depends(require_teacher_permission("rag_eval_review", staff_allowed=False))])
+def review_queue(
+    set_id: uuid.UUID | None = None,
+    run_id: uuid.UUID | None = None,
+    include_reviewed: bool = False,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工复核队列（ADR-0037 决策 2）：矛盾用例优先，低/中/高置信分层。
+
+    运行解析顺序：显式 run_id → 该集发行候选运行 → 该集最近一次完成运行。
+    默认只返回未复核条目；include_reviewed=true 时已复核条目排在队尾。
+    """
+    run = None
+    if run_id is not None:
+        run = crud.get_eval_run(db, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="评测运行不存在")
+    elif set_id is not None:
+        if crud.get_eval_set(db, set_id) is None:
+            raise HTTPException(status_code=404, detail="评测集不存在")
+        run = crud.get_release_candidate_run(db, set_id)
+        if run is None or run.status != "done":
+            done = [r for r in crud.list_eval_runs(db, set_id=set_id, limit=50) if r.status == "done"]
+            run = done[0] if done else None
+    else:
+        raise HTTPException(status_code=400, detail="必须提供 run_id 或 set_id")
+    if run is None:
+        raise HTTPException(status_code=404, detail="没有可复核的已完成运行")
+    rows = [crud.eval_result_to_dict(x) for x in crud.list_eval_results(db, run.id)]
+    ranked = rag_evaluation.rank_review_queue(rows)
+    reviewed = sum(1 for r in ranked if r.get("human_score") is not None)
+    conflicts = sum(1 for r in ranked if r["priority_group"] in ("conflict", "conflict_reviewed"))
+    pending = [r for r in ranked if r["priority_group"] not in ("reviewed", "conflict_reviewed")]
+    items = ranked if include_reviewed else pending
+    return {
+        "run": crud.eval_run_to_dict(run),
+        "items": items[: max(1, min(200, limit))],
+        "counts": {
+            "total": len(ranked),
+            "reviewed": reviewed,
+            "pending": len(pending),
+            "conflicts": conflicts,
+        },
+    }
+
+
 class EvalHumanScoreIn(BaseModel):
     score: int = Field(ge=0, le=5)
     judge: str = ""
     reason: str = ""
 
 
-@router.post("/eval/results/{result_id}/human-score", dependencies=[Depends(require_teacher_permission("rag_eval_case_add", staff_allowed=False))])
+@router.post("/eval/results/{result_id}/human-score", dependencies=[Depends(require_teacher_permission("rag_eval_review", staff_allowed=False))])
 def set_eval_result_human_score(
     result_id: uuid.UUID, body: EvalHumanScoreIn,
     db: Session = Depends(get_db), user: User = Depends(get_current_user),

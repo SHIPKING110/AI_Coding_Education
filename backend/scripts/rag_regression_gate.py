@@ -33,13 +33,12 @@ import time
 from app.core.database import SessionLocal
 from app.crud import rag_admin as crud
 from app.models.rag_admin import RagEvalRun
+from app.services import rag_evaluation
 from scripts.rag_baseline_run import (
+    _import_dataset,
     _load_dataset,
     _resolve_owner,
-    _import_dataset,
 )
-
-from app.services import rag_evaluation
 
 
 def _poll(db, run, timeout_s: int = 300) -> RagEvalRun:

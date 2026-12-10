@@ -81,6 +81,7 @@ PERMISSION_KEYS: dict[str, str] = {
     "rag_eval_view": "后台管理-评测-查看",
     "rag_eval_set_create": "后台管理-评测-新建评测集",
     "rag_eval_case_add": "后台管理-评测-添加用例",
+    "rag_eval_review": "后台管理-评测-人工复核校准（仅打分，不改集）",
     "rag_traces_view": "后台管理-检索追踪-查看",
     "rag_runs_view": "后台管理-任务监控-查看",
     "rag_sessions_view": "后台管理-会话观测-查看",
@@ -163,6 +164,7 @@ KEY_DEFAULTS: dict[str, bool] = {
     "rag_eval_view": False,
     "rag_eval_set_create": False,
     "rag_eval_case_add": False,
+    "rag_eval_review": False,
     "rag_traces_view": False,
     "rag_runs_view": False,
     "rag_sessions_view": False,
@@ -271,6 +273,8 @@ class TeacherPermission(Base):
     rag_eval_view: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rag_eval_set_create: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rag_eval_case_add: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # 人工复核校准最小权限（ADR-0037）：可给教师仅开打分，不给建集/跑运行
+    rag_eval_review: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rag_traces_view: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rag_runs_view: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     rag_sessions_view: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")

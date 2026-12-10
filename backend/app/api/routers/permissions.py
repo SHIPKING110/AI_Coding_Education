@@ -89,6 +89,7 @@ class PermissionUpdate(BaseModel):
     rag_eval_view: bool | None = None
     rag_eval_set_create: bool | None = None
     rag_eval_case_add: bool | None = None
+    rag_eval_review: bool | None = None
     rag_traces_view: bool | None = None
     rag_runs_view: bool | None = None
     rag_sessions_view: bool | None = None

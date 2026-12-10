@@ -6,6 +6,7 @@ Revises: c00000000004
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+
 from alembic import op
 
 revision: str = "c00000000005"

@@ -58,6 +58,14 @@ jobs:
         run: uv run ruff check app tests
       - name: pytest 全量（覆盖率护栏 62%：CI 全量口径基线 62.8%）
         run: uv run pytest -q --cov=app --cov-fail-under=62
+      - name: 发布闸门默认阻断冒烟（ADR-0037：无评测集必须非零退出，禁止静默放行）
+        run: |
+          set +e
+          uv run python -m scripts.deploy_gate
+          code=$?
+          set -e
+          echo "deploy_gate exit=$code"
+          test "$code" -eq 2
 
   frontend:
     name: frontend（vue-tsc + vite build）

@@ -7,8 +7,8 @@ Create Date: 2026-11-24
 from collections.abc import Sequence
 
 import sqlalchemy as sa
-from alembic import op
 
+from alembic import op
 from app.models.permission import TeacherPermission
 
 revision: str = "c00000000002"

@@ -5,7 +5,6 @@ Revises: c0ffee000025
 """
 
 from alembic import op
-import sqlalchemy as sa
 
 revision = "c0ffee000026"
 down_revision = "c0ffee000025"

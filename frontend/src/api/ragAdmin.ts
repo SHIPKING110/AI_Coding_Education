@@ -452,6 +452,7 @@ export interface RagEvalRun {
   top_k: number
   rerank: boolean
   retrieval_mode: string
+  route_profile: string
   parent_mode: boolean
   answer_eval: boolean
   generation_config_id: string | null

@@ -5,6 +5,7 @@
     python -m scripts.deploy_gate --set-id <评测集UUID>
     python -m scripts.deploy_gate --set-name "家长常见问答回归集"
     python -m scripts.deploy_gate --json      # 机器可读输出
+    python -m scripts.deploy_gate --override --reason "<放行理由>"  # 人工仲裁放行（ADR-0037，必写审计）
     # 也可用环境变量 RAG_GATE_SET_ID / RAG_GATE_SET_NAME（发版 wrapper 使用）
 
 退出码（可直接用于 CI/发布脚本拦截）：
@@ -177,23 +178,32 @@ def check_agent_eval(db, *, set_id: str | None, set_name: str | None) -> tuple[i
         return 3, payload
 
 
-def _rag_gate(args) -> int:
+def _rag_gate(args, out: dict | None = None) -> int:
     strict = args.require_answer or args.require_calibration or args.require_baseline
 
     db = SessionLocal()
     try:
         es, err = _resolve_set(db, args.set_id, args.set_name)
         if es is None:
+            if out is not None:
+                out.update({"gate": "fail", "reasons": [err]})
             print(f"[deploy_gate] {err}", file=sys.stderr)
             return 2
         runs = [r for r in crud.list_eval_runs(db, set_id=es.id, limit=50) if r.status == "done"]
         if not runs:
             msg = f"评测集「{es.name}」没有完成的运行"
+            if out is not None:
+                out.update({"set": es.name, "gate": "fail", "reasons": [msg]})
             if args.allow_missing:
                 print(f"[deploy_gate] {msg}（--allow-missing 放行）")
                 return 0
             print(f"[deploy_gate] {msg}，阻断发布", file=sys.stderr)
             return 2
+        # 发行候选优先（ADR-0037）：人工校准样本只在候选运行上产出，闸门应以该运行为
+        # 发行对象；未标记候选（历史库/日常调参）时退化为最近一次完成运行。
+        candidate = crud.get_release_candidate_run(db, es.id)
+        if candidate is not None and candidate.status == "done" and candidate.id != runs[0].id:
+            runs = [candidate] + [r for r in runs if r.id != candidate.id]
         run = runs[0]
         metrics = run.metrics if isinstance(run.metrics, dict) else {}
         gate = metrics.get("gate") if isinstance(metrics.get("gate"), dict) else None
@@ -222,6 +232,7 @@ def _rag_gate(args) -> int:
             "set_domain": es.domain,
             "parent_mode": bool(getattr(run, "parent_mode", False)),
             "run_id": str(run.id),
+            "release_candidate": bool(getattr(run, "release_candidate", False)),
             "config_version": run.config_version,
             "finished_at": run.finished_at.isoformat() if run.finished_at else None,
             "gate": state,
@@ -238,6 +249,8 @@ def _rag_gate(args) -> int:
             "calib_severe_rate": calib.get("severe_rate"),
             "done_runs": len(runs),
         }
+        if out is not None:
+            out.update(payload)
         if args.json:
             print(json.dumps(payload, ensure_ascii=False, indent=2))
         else:
@@ -270,6 +283,27 @@ def _rag_gate(args) -> int:
         db.close()
 
 
+def _write_override_audit(payload: dict, reason: str, exit_code: int) -> None:
+    """人工仲裁放行写审计（ADR-0037）：绕过必须可追溯，禁止静默放行。"""
+    db = SessionLocal()
+    try:
+        crud.add_audit(
+            db, action="release.gate.override",
+            target=str(payload.get("set") or "rag_gate"),
+            detail={
+                "reason": reason,
+                "exit_code": exit_code,
+                "gate": payload.get("gate"),
+                "run_id": payload.get("run_id"),
+                "reasons": payload.get("reasons"),
+                "evidence_problems": payload.get("evidence_problems"),
+            },
+            operator_id=None,
+        )
+    finally:
+        db.close()
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="RAG 评测验收闸门（部署前校验，可选叠加 Agent 行为评测）")
     ap.add_argument("--set-id", default=os.environ.get("RAG_GATE_SET_ID") or None,
@@ -285,6 +319,12 @@ def main() -> int:
     ap.add_argument("--require-baseline", action="store_true",
                     help="要求同集存在更早的基线运行（冻结/关键回退可对比），否则阻断")
     ap.add_argument("--json", action="store_true", help="输出机器可读 JSON")
+    ap.add_argument("--override", action="store_true",
+                    default=str(os.environ.get("RAG_GATE_OVERRIDE") or "").lower() in ("1", "true", "yes"),
+                    help="闸门未通过时人工仲裁放行（必须同时提供 --reason，放行写入审计；"
+                         "也可用环境变量 RAG_GATE_OVERRIDE=1）")
+    ap.add_argument("--reason", default=os.environ.get("RAG_GATE_REASON") or "",
+                    help="人工仲裁放行理由（--override 时必填，写入审计；也可用环境变量 RAG_GATE_REASON）")
     ap.add_argument("--require-agent-eval", action="store_true",
                     help="同时校验 Agent 行为评测闸门（默认「默认」集合或 --agent-eval-set-*），失败则阻断")
     ap.add_argument("--agent-eval-set-id", default=os.environ.get("AGENT_EVAL_GATE_SET_ID") or None,
@@ -293,38 +333,57 @@ def main() -> int:
                     help="Agent 行为评测集名称（也可用环境变量 AGENT_EVAL_GATE_SET_NAME）")
     args = ap.parse_args()
 
-    rag_code = _rag_gate(args)
+    rag_payload: dict = {}
+    rag_code = _rag_gate(args, out=rag_payload)
 
     check_agent = args.require_agent_eval or bool(args.agent_eval_set_id) or bool(args.agent_eval_set_name)
-    if not check_agent:
-        return rag_code
+    final_code = rag_code
+    if check_agent:
+        db = SessionLocal()
+        try:
+            agent_code, payload = check_agent_eval(
+                db, set_id=args.agent_eval_set_id, set_name=args.agent_eval_set_name
+            )
+        finally:
+            db.close()
 
-    db = SessionLocal()
-    try:
-        agent_code, payload = check_agent_eval(
-            db, set_id=args.agent_eval_set_id, set_name=args.agent_eval_set_name
-        )
-    finally:
-        db.close()
+        if args.json:
+            print(json.dumps({"agent_eval": payload}, ensure_ascii=False, indent=2))
+        else:
+            print(f"[deploy_gate] agent_eval set={payload.get('set')} run={payload.get('run_id')} "
+                  f"gate={payload.get('gate')}")
+            print(
+                f"  通过率={_fmt(payload.get('pass_rate'))} 工具召回={_fmt(payload.get('tool_recall'))} "
+                f"序列={_fmt(payload.get('seq_score'))} 禁用率={_fmt(payload.get('forbidden_rate'))} "
+                f"冻结集序列={_fmt(payload.get('frozen_seq_score'))} "
+                f"应拒答率={_fmt(payload.get('frozen_abstention_rate'))}"
+            )
+            for reason in payload.get("reasons") or []:
+                print(f"  - {reason}")
 
-    if args.json:
-        print(json.dumps({"agent_eval": payload}, ensure_ascii=False, indent=2))
-    else:
-        print(f"[deploy_gate] agent_eval set={payload.get('set')} run={payload.get('run_id')} "
-              f"gate={payload.get('gate')}")
+        if args.require_agent_eval and agent_code != 0:
+            print("[deploy_gate] Agent 行为评测闸门未通过，阻断发布", file=sys.stderr)
+            final_code = 1 if rag_code == 0 else max(rag_code, 1)
+
+    if final_code != 0 and args.override:
+        reason = (args.reason or "").strip()
+        if not reason:
+            print(
+                "[deploy_gate] --override 必须同时提供 --reason（放行理由将写入审计），仍按阻断处理",
+                file=sys.stderr,
+            )
+            return final_code
+        try:
+            _write_override_audit(rag_payload, reason, final_code)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[deploy_gate] 放行审计写入失败：{exc}", file=sys.stderr)
+            return final_code
         print(
-            f"  通过率={_fmt(payload.get('pass_rate'))} 工具召回={_fmt(payload.get('tool_recall'))} "
-            f"序列={_fmt(payload.get('seq_score'))} 禁用率={_fmt(payload.get('forbidden_rate'))} "
-            f"冻结集序列={_fmt(payload.get('frozen_seq_score'))} "
-            f"应拒答率={_fmt(payload.get('frozen_abstention_rate'))}"
+            f"[deploy_gate] 人工仲裁放行（原因：{reason}）；本次放行已写入审计管理",
+            file=sys.stderr,
         )
-        for reason in payload.get("reasons") or []:
-            print(f"  - {reason}")
-
-    if args.require_agent_eval and agent_code != 0:
-        print("[deploy_gate] Agent 行为评测闸门未通过，阻断发布", file=sys.stderr)
-        return max(rag_code, 1)
-    return rag_code
+        return 0
+    return final_code
 
 
 if __name__ == "__main__":

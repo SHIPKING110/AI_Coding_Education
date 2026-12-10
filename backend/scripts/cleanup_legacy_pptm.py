@@ -48,7 +48,6 @@ def main() -> None:
         print(f"适配版: {[str(s.id)[:8] for s in adapter]}")
         print(f"旧版  : {[str(s.id)[:8] for s in legacy]}")
         legacy_ids = {str(s.id) for s in legacy}
-        adapter_ids = {str(s.id) for s in adapter}
         if not legacy:
             print("无旧版，无需清理。")
             return

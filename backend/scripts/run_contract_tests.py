@@ -3,9 +3,9 @@ import sys
 
 sys.path[:0] = ["/srv/app", "/srv/app/tests"]
 
-import test_rag_retrieve_contract as contract
-import test_rag_diversity as diversity
-import test_rag_case_kind as case_kind
+import test_rag_case_kind as case_kind  # noqa: E402
+import test_rag_diversity as diversity  # noqa: E402
+import test_rag_retrieve_contract as contract  # noqa: E402
 
 n = 0
 for mod in (contract, diversity, case_kind):
@@ -15,8 +15,8 @@ for mod in (contract, diversity, case_kind):
             n += 1
 print("TESTS_OK", n)
 
-from app.core.database import SessionLocal
-from app.services import rag_settings
+from app.core.database import SessionLocal  # noqa: E402
+from app.services import rag_settings  # noqa: E402
 
 db = SessionLocal()
 try:

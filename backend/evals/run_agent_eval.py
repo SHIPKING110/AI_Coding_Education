@@ -24,8 +24,7 @@ from sqlalchemy import select
 
 from app.core.database import SessionLocal
 from app.models.user import User
-from app.services import agent_planner
-from app.services import llm_context
+from app.services import agent_planner, llm_context
 from evals.metrics import tool_scores
 
 

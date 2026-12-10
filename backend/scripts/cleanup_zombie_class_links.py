@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import argparse
 import sys
-import uuid
 
 sys.path.insert(0, ".")
 
@@ -20,7 +19,7 @@ from sqlalchemy import delete, select  # noqa: E402
 
 from app.core.database import SessionLocal  # noqa: E402
 from app.models.enrollment import Class, Student, StudentClass  # noqa: E402
-from app.models.schedule import AttendanceStatus  # noqa: E402  # noqa: F401 (ensure models registered)
+from app.models.schedule import AttendanceStatus  # noqa: E402, F401
 
 
 def find_zombie_links(db, class_name: str | None):

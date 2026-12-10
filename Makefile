@@ -14,7 +14,8 @@ help:
 	@echo "  make run         启动后端开发服务（8000）"
 	@echo "  make frontend    启动前端开发服务（5173）"
 	@echo "  make check       依次执行 lint + test"
-	@echo "  make release     生产发版：构建 → 评测闸门（GATE_SET_NAME）→ 上线"
+	@echo "  make release     生产发版：构建 → 评测闸门（GATE_SET_NAME，必填）→ 上线"
+	@echo "                  闸门未过时可用 GATE_OVERRIDE=1 GATE_REASON=\"<理由>\" 人工仲裁放行（写入审计）"
 
 install:
 	cd backend && uv sync --extra dev
@@ -45,17 +46,25 @@ check: lint test
 
 # 生产发版：先构建新镜像，用新镜像跑评测闸门（读线上库），通过后才上线。
 # 用法：GATE_SET_NAME="行舟-家长客服回归集" make release
-# 发布证据要求（硬性）：answer_eval=on、人工复核 ≥10 对且 Kappa≥0.6、存在基线运行。
-# 未设置 GATE_SET_NAME 时跳过闸门（不推荐，仅应急）。
+# 发布证据要求（硬性）：answer_eval=on、人工复核 ≥10 对且四指标 SLA 达标、存在基线运行。
+# 闸门为强制项（ADR-0037）：未设置 GATE_SET_NAME 直接中止；
+# 闸门未通过时，仅允许 GATE_OVERRIDE=1 GATE_REASON="<理由>" 显式人工仲裁放行，
+# 放行记录由 deploy_gate 写入审计（release.gate.override），禁止静默跳过。
 release:
 	@if [ -z "$$GATE_SET_NAME" ]; then \
-		echo "警告：未设置 GATE_SET_NAME，跳过评测闸门（不推荐）"; \
+		if [ "$$GATE_OVERRIDE" = "1" ] && [ -n "$$GATE_REASON" ]; then \
+			echo "警告：未设置 GATE_SET_NAME，评测闸门整体跳过（人工仲裁：$$GATE_REASON）"; \
+		else \
+			echo "错误：未设置 GATE_SET_NAME，评测闸门为发版强制项（ADR-0037）。" >&2; \
+			echo "      如确需应急放行：GATE_OVERRIDE=1 GATE_REASON=\"<理由>\" make release" >&2; \
+			exit 1; \
+		fi; \
 	fi
 	docker compose build backend
 	@if [ -n "$$GATE_SET_NAME" ]; then \
-		docker compose run --rm -T backend /srv/app/.venv/bin/python -m scripts.deploy_gate \
+		docker compose run --rm -T -e RAG_GATE_OVERRIDE="$$GATE_OVERRIDE" -e RAG_GATE_REASON="$$GATE_REASON" backend /srv/app/.venv/bin/python -m scripts.deploy_gate \
 			--set-name "$$GATE_SET_NAME" --require-answer --require-calibration --require-baseline \
-			|| { echo "评测闸门未通过，已中止发版"; exit 1; }; \
+			|| { echo "评测闸门未通过，已中止发版（人工仲裁请设置 GATE_OVERRIDE=1 GATE_REASON=...）"; exit 1; }; \
 	fi
 	docker compose up -d
 	@echo "发版完成：docker compose ps 查看状态"

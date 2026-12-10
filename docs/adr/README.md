@@ -43,5 +43,9 @@
 | [ADR-0032](adr-0032-production-diversity-control.md) | 生产检索启用顶层多样性控制（top_k=6 + per_doc_cap=2 + diversity floor） | 已采纳 |
 | [ADR-0033](adr-0033-parent-split-rejected.md) | 父子文档切分实验未通过，不启用（parent_chunk_size 回滚 0） | 已否决 |
 | [ADR-0034](adr-0034-observability-not-langfuse.md) | 暂不接入 Langfuse/LangSmith，自研观测台补强并预留导出缝 | 已采纳 |
+| [ADR-0035](adr-0035-rerank-route-whitelist.md) | Rerank 改为按路由白名单启用（生产/教师检索默认关闭） | 已被 ADR-0038 取代 |
+| [ADR-0036](adr-0036-memory-eval-gate.md) | 记忆效果纳入 Agent 评测（冻结用例 + 记忆切片 + 种子记忆） | 已采纳 |
+| [ADR-0037](adr-0037-release-gate-enforcement.md) | 发布闸门强制执行 + 人工校准口径收敛 | 已采纳 |
+| [ADR-0038](adr-0038-rerank-stays-on.md) | Rerank 维持开启（推翻 ADR-0035 的默认关闭） | 已采纳 |
 
 > 注：0005 / 0006 为早期合并前预留号，未单独成文（内容并入 0007/0008）。

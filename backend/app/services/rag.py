@@ -1587,7 +1587,7 @@ def retrieve(
     diversity_min_docs: int | None = None, diversity_score_ratio: float | None = None,
     rerank: bool = True, diag: dict | None = None, route_key: str | None = None,
     parent_mode: bool = False, multi_query: bool | str = "auto", record_trace: bool = True,
-    hybrid_override: bool | None = None,
+    hybrid_override: bool | None = None, oversample_override: int | None = None,
 ) -> list[dict]:
     """两阶段检索：向量过召回（top_k*oversample）→（可选）rerank 精排 → 取 top_k。
 
@@ -1629,7 +1629,10 @@ def retrieve(
     if min_similarity is None:
         min_similarity = get_settings().RAG_MIN_SIMILARITY
     gate = float(min_similarity)
-    oversample = int(overrides.get("rerank_oversample", cfg.get("rerank_oversample", RERANK_OVERSAMPLE)))
+    oversample = int(
+        oversample_override if oversample_override is not None
+        else overrides.get("rerank_oversample", cfg.get("rerank_oversample", RERANK_OVERSAMPLE))
+    )
     # 路由级 hybrid 开关：评测路由（eval）可单独开 Hybrid 做 A/B，不影响生产路由；
     # 评测运行可显式传 hybrid_override 做同环境 dense/hybrid 对比。
     hybrid_enabled = bool(overrides.get("hybrid_enabled", cfg.get("hybrid_enabled")))

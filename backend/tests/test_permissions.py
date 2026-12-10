@@ -70,6 +70,14 @@ def _h(tokens, who):
     return {"Authorization": f"Bearer {tokens[who]}"}
 
 
+def test_rag_eval_review_key_registered():
+    """ADR-0037：教师校准最小权限点已注册且默认关闭。"""
+    from app.models.permission import KEY_DEFAULTS, PERMISSION_KEYS
+
+    assert "rag_eval_review" in PERMISSION_KEYS
+    assert KEY_DEFAULTS["rag_eval_review"] is False
+
+
 def test_default_all_open(client):
     c, ids, tokens = client
     # 教师默认可新建学员、可调班级

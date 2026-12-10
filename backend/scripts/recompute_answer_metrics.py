@@ -15,9 +15,9 @@ import json
 import uuid
 
 from app.core.database import SessionLocal
+from app.crud import rag_admin as crud
 from app.models import RagEvalResult, RagEvalRun
 from app.services import rag_evaluation
-from app.crud import rag_admin as crud
 
 
 def main() -> int:
