@@ -17,9 +17,11 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_teacher_permission
 from app.core.database import get_db
 from app.crud import llm_config as llm_crud
+from app.crud import rag_admin as admin_crud
 from app.models.rag_admin import AgentEvalCase, AgentEvalResult, AgentEvalRun, AgentEvalSet
 from app.models.user import User
 from app.services import agent_eval_runner
+from evals import agent_metrics
 
 router = APIRouter(prefix="/admin/agent-eval", tags=["agent-eval"])
 
@@ -77,6 +79,7 @@ def _run_dict(x: AgentEvalRun) -> dict:
         "model_name": x.model_name or "",
         "metrics": x.metrics,
         "gate": x.gate,
+        "release_candidate": bool(x.release_candidate),
         "prompt_fingerprint": (x.eval_snapshot or {}).get("prompt_fingerprint"),
         "error": x.error,
         "created_at": _iso(x.created_at),
@@ -498,6 +501,100 @@ def set_human_score(
     row.human_reason = body.reason or None
     db.commit()
     return _result_dict(row)
+
+
+# ---------- 发行候选 / 复核队列（ADR-0037 对齐 Agent 侧） ----------
+
+
+@router.post("/runs/{run_id}/release-candidate", dependencies=[_EDIT])
+def promote_release_candidate(
+    run_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """标记发行候选运行：发布闸门与人工复核都以此运行为对象。"""
+    row = admin_crud.promote_agent_release_candidate(db, run_id, operator_id=user.id)
+    if row is None:
+        raise HTTPException(
+            status_code=400,
+            detail="仅已完成的非限额运行可标记为发行候选（CLI 冒烟运行不参与发布）",
+        )
+    return _run_dict(row)
+
+
+@router.delete("/sets/{set_id}/release-candidate", dependencies=[_EDIT])
+def clear_release_candidate(
+    set_id: uuid.UUID,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+) -> dict:
+    cleared = admin_crud.clear_agent_release_candidate(db, set_id, operator_id=user.id)
+    return {"ok": True, "cleared": cleared}
+
+
+@router.get("/review-queue", dependencies=[_VIEW])
+def review_queue(
+    run_id: uuid.UUID | None = None,
+    set_id: uuid.UUID | None = None,
+    include_reviewed: bool = False,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工复核队列：禁用工具（安全红线）→ 异常 → 拒答偏差 → 工具缺失 → 通过。
+
+    运行解析顺序：显式 run_id → 该集发行候选运行 → 该集最近一次完成运行。
+    默认只返回未复核条目；include_reviewed=true 时已复核条目排在队尾。
+    """
+    run = None
+    if run_id is not None:
+        run = db.get(AgentEvalRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="评测运行不存在")
+    elif set_id is not None:
+        if db.get(AgentEvalSet, set_id) is None:
+            raise HTTPException(status_code=404, detail="评测集不存在")
+        run = admin_crud.get_agent_release_candidate_run(db, set_id)
+        if run is None or run.status != "done":
+            run = db.scalars(
+                select(AgentEvalRun)
+                .where(AgentEvalRun.set_id == set_id, AgentEvalRun.status == "done")
+                .order_by(AgentEvalRun.created_at.desc())
+                .limit(1)
+            ).first()
+    else:
+        raise HTTPException(status_code=400, detail="必须提供 run_id 或 set_id")
+    if run is None:
+        raise HTTPException(status_code=404, detail="没有可复核的已完成运行")
+    cases = {
+        c.id: c
+        for c in db.scalars(select(AgentEvalCase).where(AgentEvalCase.set_id == run.set_id)).all()
+    }
+    rows = []
+    for x in db.scalars(
+        select(AgentEvalResult)
+        .where(AgentEvalResult.run_id == run.id)
+        .order_by(AgentEvalResult.created_at.asc(), AgentEvalResult.id.asc())
+    ).all():
+        d = _result_dict(x)
+        case = cases.get(x.case_id)
+        d["split"] = case.split if case else "regression"
+        d["business_criticality"] = case.business_criticality if case else "normal"
+        rows.append(d)
+    ranked = agent_metrics.rank_review_queue(rows)
+    reviewed = sum(1 for r in ranked if r.get("human_score") is not None)
+    red_lines = sum(1 for r in ranked if r["priority_group"] == "red_line")
+    pending = [r for r in ranked if not r["priority_group"].endswith("_reviewed")]
+    items = ranked if include_reviewed else pending
+    return {
+        "run": _run_dict(run),
+        "items": items[: max(1, min(200, limit))],
+        "counts": {
+            "total": len(ranked),
+            "reviewed": reviewed,
+            "pending": len(pending),
+            "red_lines": red_lines,
+        },
+    }
 
 
 __all__ = ["router"]

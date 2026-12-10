@@ -8,6 +8,7 @@ from sqlalchemy import case, desc, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.rag_admin import (
+    AgentEvalRun,
     RagAdminAudit,
     RagEvalCase,
     RagEvalResult,
@@ -647,6 +648,55 @@ def clear_release_candidate(db: Session, set_id, operator_id) -> int:
     for row in rows:
         row.release_candidate = False
     add_audit(db, action="eval.release_candidate.clear", target=str(set_id),
+              detail={"cleared": len(rows)}, operator_id=operator_id)
+    db.commit()
+    return len(rows)
+
+
+def get_agent_release_candidate_run(db: Session, set_id) -> AgentEvalRun | None:
+    """该 Agent 评测集当前的发行候选运行（至多一个；ADR-0037 对齐 Agent 侧）。"""
+    stmt = (
+        select(AgentEvalRun)
+        .where(AgentEvalRun.set_id == set_id, AgentEvalRun.release_candidate == True)  # noqa: E712
+        .order_by(desc(AgentEvalRun.created_at))
+        .limit(1)
+    )
+    return db.scalars(stmt).first()
+
+
+def promote_agent_release_candidate(db: Session, run_id, operator_id) -> AgentEvalRun | None:
+    """标记 Agent 运行发行候选（同集其余候选取消）。
+
+    仅 done 且非 CLI 冒烟限额（eval_snapshot.limit）的运行可标记——限额运行样本不完整，
+    作为发行对象会让闸门拿着残缺数据放行。
+    """
+    target = db.get(AgentEvalRun, run_id)
+    if target is None or target.status != "done":
+        return None
+    if (target.eval_snapshot or {}).get("limit"):
+        return None
+    stmt = select(AgentEvalRun).where(
+        AgentEvalRun.set_id == target.set_id, AgentEvalRun.release_candidate == True  # noqa: E712
+    )
+    for row in db.scalars(stmt).all():
+        row.release_candidate = False
+    target.release_candidate = True
+    add_audit(db, action="agent_eval.release_candidate.promote", target=str(run_id),
+              detail={"set_id": str(target.set_id)}, operator_id=operator_id)
+    db.commit()
+    db.refresh(target)
+    return target
+
+
+def clear_agent_release_candidate(db: Session, set_id, operator_id) -> int:
+    """取消该 Agent 评测集的发行候选标记。返回取消数。"""
+    stmt = select(AgentEvalRun).where(
+        AgentEvalRun.set_id == set_id, AgentEvalRun.release_candidate == True  # noqa: E712
+    )
+    rows = list(db.scalars(stmt).all())
+    for row in rows:
+        row.release_candidate = False
+    add_audit(db, action="agent_eval.release_candidate.clear", target=str(set_id),
               detail={"cleared": len(rows)}, operator_id=operator_id)
     db.commit()
     return len(rows)

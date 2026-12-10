@@ -61,6 +61,7 @@ export interface AgentEvalRun {
   model_name: string
   metrics: { overall?: AgentEvalMetrics; splits?: Record<string, AgentEvalMetrics> } | null
   gate: { gate?: string; reasons?: string[]; frozen_cases?: number } | null
+  release_candidate: boolean
   prompt_fingerprint?: { version: number; fingerprint: string; system_sha: string; tools: number } | null
   error: string | null
   created_at: string | null
@@ -219,5 +220,37 @@ export async function setHumanScore(
   payload: { score: number; judge?: string; reason?: string },
 ): Promise<AgentEvalResult> {
   const { data } = await http.post<AgentEvalResult>(`/admin/agent-eval/results/${resultId}/human-score`, payload)
+  return data
+}
+
+// —— 发行候选 / 复核队列（ADR-0037 对齐 Agent 侧） ——
+
+export async function promoteReleaseCandidate(runId: string): Promise<AgentEvalRun> {
+  const { data } = await http.post<AgentEvalRun>(`/admin/agent-eval/runs/${runId}/release-candidate`)
+  return data
+}
+
+export async function clearReleaseCandidate(setId: string): Promise<{ ok: boolean; cleared: number }> {
+  const { data } = await http.delete(`/admin/agent-eval/sets/${setId}/release-candidate`)
+  return data
+}
+
+export interface AgentEvalReviewQueueItem extends AgentEvalResult {
+  split: string
+  business_criticality: string
+  priority_group: string
+  priority_reason: string
+}
+
+export interface AgentEvalReviewQueue {
+  run: AgentEvalRun
+  items: AgentEvalReviewQueueItem[]
+  counts: { total: number; reviewed: number; pending: number; red_lines: number }
+}
+
+export async function getReviewQueue(
+  params: { set_id?: string; run_id?: string; include_reviewed?: boolean; limit?: number } = {},
+): Promise<AgentEvalReviewQueue> {
+  const { data } = await http.get<AgentEvalReviewQueue>('/admin/agent-eval/review-queue', { params })
   return data
 }

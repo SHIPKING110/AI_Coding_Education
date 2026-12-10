@@ -202,6 +202,62 @@ def agent_eval_gate(
     return {"gate": gate, "reasons": reasons, "frozen_cases": int(frozen.get("cases") or 0)}
 
 
+_PRIORITY_LABELS = {
+    "red_line": "禁用工具",
+    "error": "执行异常",
+    "abstain": "拒答偏差",
+    "tool_miss": "工具缺失",
+    "pass": "通过",
+    "other": "其他",
+}
+_PRIORITY_RANK = {"red_line": 0, "error": 1, "abstain": 2, "tool_miss": 3, "pass": 4, "other": 5}
+
+
+def rank_review_queue(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """人工复核队列排序（ADR-0037 对齐 Agent 侧）：风险优先，已复核沉底。
+
+    分组：禁用工具（安全红线）→ 执行异常 → 拒答偏差 → 工具缺失 → 通过 → 其他；
+    组内冻结集优先、关键用例（business_criticality=critical/important）优先。
+    rows 元素为逐条结果 dict，可携带 split / business_criticality（缺省视为 regression/normal）。
+    """
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        m = r.get("metrics") or {}
+        if m.get("forbidden_hit"):
+            group = "red_line"
+        elif r.get("error") or m.get("bad_case_type") == "error":
+            group = "error"
+        elif m.get("bad_case_type") in ("no_abstain", "wrong_abstain"):
+            group = "abstain"
+        elif m.get("bad_case_type") == "tool_miss":
+            group = "tool_miss"
+        elif m.get("bad_case_type") == "ok":
+            group = "pass"
+        else:
+            group = "other"
+        reviewed = r.get("human_score") is not None
+        out.append({
+            **r,
+            "priority_group": f"{group}_reviewed" if reviewed else group,
+            "priority_reason": _PRIORITY_LABELS[group] + ("（已复核）" if reviewed else ""),
+        })
+
+    def sort_key(item: dict[str, Any]) -> tuple:
+        group = item["priority_group"]
+        reviewed = group.endswith("_reviewed")
+        base = group.removesuffix("_reviewed")
+        split = item.get("split") or "regression"
+        crit = item.get("business_criticality") or "normal"
+        return (
+            1 if reviewed else 0,
+            _PRIORITY_RANK.get(base, 5),
+            0 if split == "frozen" else 1,
+            0 if crit == "critical" else (1 if crit == "important" else 2),
+        )
+
+    return sorted(out, key=sort_key)
+
+
 __all__ = [
     "GATE_ABSTAIN_DROP_MAX",
     "GATE_SEQ_REGRESSION_MAX",
@@ -211,4 +267,5 @@ __all__ = [
     "evaluate_case",
     "keyword_coverage",
     "lcs_len",
+    "rank_review_queue",
 ]

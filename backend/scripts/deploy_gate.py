@@ -143,6 +143,21 @@ def check_agent_eval(db, *, set_id: str | None, set_name: str | None) -> tuple[i
         if not runs:
             payload.update({"set": es.name, "gate": "fail", "reasons": ["没有完成的 Agent 评测运行"]})
             return 2, payload
+        # 发行候选优先（ADR-0037 对齐 Agent 侧）：人工复核在候选运行上产出，
+        # 闸门应以该运行为发行对象；未标记候选时退化为最近一次完成运行。
+        candidate = db.scalars(
+            select(AgentEvalRun)
+            .where(AgentEvalRun.set_id == es.id, AgentEvalRun.release_candidate == True)  # noqa: E712
+            .order_by(AgentEvalRun.created_at.desc())
+            .limit(1)
+        ).first()
+        if (
+            candidate is not None
+            and candidate.status == "done"
+            and candidate.id != runs[0].id
+            and not (candidate.eval_snapshot or {}).get("limit")
+        ):
+            runs = [candidate] + [r for r in runs if r.id != candidate.id]
         run = runs[0]
         gate = run.gate if isinstance(run.gate, dict) else None
         if not gate:
@@ -156,6 +171,7 @@ def check_agent_eval(db, *, set_id: str | None, set_name: str | None) -> tuple[i
             {
                 "set": es.name,
                 "run_id": str(run.id),
+                "release_candidate": bool(run.release_candidate),
                 "gate": state,
                 "reasons": list(gate.get("reasons") or []),
                 "pass_rate": overall.get("pass_rate"),

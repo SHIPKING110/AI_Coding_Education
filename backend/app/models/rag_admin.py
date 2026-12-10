@@ -272,6 +272,8 @@ class AgentEvalRun(Base):
     eval_snapshot: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     metrics: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     gate: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    # 发行候选（ADR-0037 对齐）：发布闸门与人工复核的对象；同集至多一个由 CRUD 保证
+    release_candidate: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_by: Mapped[uuid.UUID | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

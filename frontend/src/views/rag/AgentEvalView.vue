@@ -12,22 +12,26 @@ import { listEvalModels, type RagEvalModel } from '@/api/ragAdmin'
 import {
   addCase,
   addCasesBulk,
+  clearReleaseCandidate,
   compareRuns,
   createRun,
   createSet,
   deleteCase,
   deleteSet,
+  getReviewQueue,
   getRun,
   listCases,
   listResults,
   listRuns,
   listSets,
+  promoteReleaseCandidate,
   seedDefault,
   setHumanScore,
   updateCase,
   type AgentEvalCase,
   type AgentEvalCompare,
   type AgentEvalResult,
+  type AgentEvalReviewQueue,
   type AgentEvalRun,
   type AgentEvalSet,
 } from '@/api/agentEval'
@@ -276,6 +280,8 @@ async function openRun(run: AgentEvalRun) {
   compare.value = null
   baseRunId.value = ''
   resultPage.value = 1
+  queueOpen.value = false
+  reviewQueue.value = null
   await loadResults(run.id, 1)
   if (run.status === 'running' || run.status === 'pending') startPoll(run.id)
   else stopPoll()
@@ -296,9 +302,68 @@ async function markResult(r: AgentEvalResult, score: number) {
     const updated = await setHumanScore(r.id, { score })
     const idx = results.value.findIndex((x) => x.id === r.id)
     if (idx >= 0) results.value[idx] = updated
+    // 队列模式下同步刷新（复核后条目应从队列下沉/移除）
+    if (queueOpen.value) await loadReviewQueue()
   } catch (e) {
     error.value = e instanceof Error ? e.message : '复核失败'
   }
+}
+
+// —— 发行候选 / 复核队列（ADR-0037 对齐 Agent 侧）：闸门与人工复核以候选运行为对象 ——
+const queueOpen = ref(false)
+const queueLoading = ref(false)
+const reviewQueue = ref<AgentEvalReviewQueue | null>(null)
+
+function markCandidate(r: AgentEvalRun) {
+  const when = r.created_at ? new Date(r.created_at).toLocaleString() : r.id.slice(0, 8)
+  confirmWith('标记发行候选', `将运行（${when}）标记为发行候选？发布闸门与人工复核将以该运行为对象。`, async () => {
+    try {
+      await promoteReleaseCandidate(r.id)
+      msg.value = '已标记为发行候选'
+      await loadRuns(runPage.value)
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '标记失败'
+    }
+  })
+}
+
+function clearCandidate() {
+  if (!activeSet.value) return
+  confirmWith('取消发行候选', '取消该评测集的发行候选标记？发布闸门将回退为最近一次完成的运行。', async () => {
+    try {
+      const r = await clearReleaseCandidate(activeSet.value!.id)
+      msg.value = r.cleared ? '已取消发行候选标记' : '当前没有发行候选'
+      await loadRuns(runPage.value)
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '取消失败'
+    }
+  })
+}
+
+async function loadReviewQueue() {
+  const rid = activeRun.value?.id
+  if (!rid) return
+  queueLoading.value = true
+  try {
+    reviewQueue.value = await getReviewQueue({ run_id: rid, include_reviewed: false, limit: 100 })
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : '复核队列加载失败'
+  } finally {
+    queueLoading.value = false
+  }
+}
+
+async function toggleQueue() {
+  queueOpen.value = !queueOpen.value
+  if (queueOpen.value) await loadReviewQueue()
+}
+
+function queuePriorityClass(group: string): string {
+  const base = group.replace(/_reviewed$/, '')
+  if (base === 'red_line' || base === 'error') return 'fail'
+  if (base === 'abstain' || base === 'tool_miss') return 'warn2'
+  if (base === 'pass') return 'pass'
+  return ''
 }
 
 // —— 用例维护 ——
@@ -646,12 +711,19 @@ onMounted(async () => {
             <tbody>
               <tr v-for="r in runs" :key="r.id" :class="{ selected: activeRun?.id === r.id }">
                 <td>{{ r.created_at ? new Date(r.created_at).toLocaleString() : '—' }}</td>
-                <td>{{ r.status }}<span v-if="r.status === 'running'" class="tag"> {{ r.progress }}%</span></td>
+                <td>
+                  {{ r.status }}<span v-if="r.status === 'running'" class="tag"> {{ r.progress }}%</span>
+                  <span v-if="r.release_candidate" class="tag cand">发行候选</span>
+                </td>
                 <td>{{ pct(r.metrics?.overall?.pass_rate) }}</td>
                 <td>{{ pct(r.metrics?.overall?.tool_recall) }}</td>
                 <td>{{ pct(r.metrics?.overall?.seq_score) }}</td>
                 <td><span class="gate" :class="r.gate?.gate || ''">{{ r.gate?.gate || '—' }}</span></td>
-                <td class="ops"><button class="link" @click="openRun(r)">查看</button></td>
+                <td class="ops">
+                  <button class="link" @click="openRun(r)">查看</button>
+                  <button v-if="r.status === 'done' && !r.release_candidate" class="link" @click="markCandidate(r)">设为候选</button>
+                  <button v-if="r.release_candidate" class="link" @click="clearCandidate">取消候选</button>
+                </td>
               </tr>
               <tr v-if="!runs.length"><td colspan="7" class="empty">还没有运行，先「启动评测」</td></tr>
             </tbody>
@@ -677,6 +749,9 @@ onMounted(async () => {
                 </option>
               </select>
               <button class="btn ghost sm" :disabled="!baseRunId" @click="runCompare">对比</button>
+              <button class="btn ghost sm" :class="{ active: queueOpen }" @click="toggleQueue">
+                {{ queueOpen ? '收起复核队列' : '复核队列' }}
+              </button>
             </div>
 
             <div class="kpis">
@@ -720,6 +795,48 @@ onMounted(async () => {
                   <span class="dim">{{ c.old_type }} → {{ c.new_type }}</span>
                 </div>
               </div>
+            </div>
+
+            <div v-if="queueOpen" class="queue-box">
+              <div class="panel-head">
+                <span class="panel-title">复核队列（风险优先）</span>
+                <span class="spacer" />
+                <template v-if="reviewQueue">
+                  <span class="tag">待复核 {{ reviewQueue.counts.pending }}</span>
+                  <span v-if="reviewQueue.counts.red_lines" class="tag frozen">红线 {{ reviewQueue.counts.red_lines }}</span>
+                  <span class="tag">已复核 {{ reviewQueue.counts.reviewed }}/{{ reviewQueue.counts.total }}</span>
+                </template>
+                <button class="btn ghost sm" :disabled="queueLoading" @click="loadReviewQueue">
+                  {{ queueLoading ? '刷新中…' : '刷新' }}
+                </button>
+              </div>
+              <p class="dim" style="margin:0 0 8px">
+                排序（ADR-0037 对齐）：禁用工具（安全红线）→ 执行异常 → 拒答偏差 → 工具缺失 → 通过；
+                冻结集/关键用例组内提前，已复核沉底。复核后条目自动从队列移除并刷新计数。
+              </p>
+              <table class="tbl small">
+                <thead><tr><th>优先级</th><th>问题</th><th>期望 ⇢ 实际</th><th>判定</th><th>复核</th></tr></thead>
+                <tbody>
+                  <tr v-for="q in reviewQueue?.items || []" :key="q.id">
+                    <td><span class="badge" :class="queuePriorityClass(q.priority_group)">{{ q.priority_reason }}</span></td>
+                    <td class="q">
+                      {{ q.query }}
+                      <span v-if="q.split === 'frozen'" class="tag frozen">冻结</span>
+                      <span v-if="q.business_criticality === 'critical'" class="tag warn">关键</span>
+                    </td>
+                    <td class="mono small">{{ toolDiffLabel(q) }}</td>
+                    <td><span class="badge" :class="q.metrics?.passed ? 'pass' : 'fail'">{{ q.metrics?.bad_case_type || '—' }}</span></td>
+                    <td class="ops">
+                      <button class="link" :class="{ on: q.human_score === 1 }" @click="markResult(q, 1)">好</button>
+                      <button class="link danger" :class="{ on: q.human_score === 0 }" @click="markResult(q, 0)">坏</button>
+                    </td>
+                  </tr>
+                  <tr v-if="queueLoading"><td colspan="5" class="empty">加载中…</td></tr>
+                  <tr v-else-if="reviewQueue && !reviewQueue.items.length">
+                    <td colspan="5" class="empty">队列为空，全部条目已复核</td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
 
             <div class="panel-head">
@@ -884,6 +1001,9 @@ onMounted(async () => {
 .tag.warn { background: #fef9c3; color: #a16207; }
 .tag.frozen { background: #fee2e2; color: #b91c1c; }
 .tag.fp { background: #eef6ff; color: #1d4ed8; font-family: ui-monospace, monospace; cursor: help; }
+.tag.cand { background: #eef2ff; color: #4338ca; font-weight: 700; }
+.queue-box { margin: 10px 0; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.btn.ghost.active { background: #eef2ff; font-weight: 700; }
 .fp-warn { margin: 4px 0 8px; padding: 6px 10px; border-radius: 8px; font-size: 12.5px; background: #fef9c3; color: #92400e; border: 1px solid #fde68a; }
 .gate { padding: 1px 8px; border-radius: 999px; font-size: 11.5px; background: #f1f5f9; color: var(--ink-2); }
 .gate.pass { background: #dcfce7; color: #15803d; }
@@ -911,6 +1031,7 @@ onMounted(async () => {
 .badge { padding: 2px 8px; border-radius: 6px; font-size: 11.5px; background: #f1f5f9; }
 .badge.pass { background: #dcfce7; color: #15803d; }
 .badge.fail { background: #fee2e2; color: #b91c1c; }
+.badge.warn2 { background: #fef9c3; color: #a16207; }
 .err-text { color: #b91c1c; }
 .check { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); }
 .overlay { position: fixed; inset: 0; z-index: 3000; background: rgba(15, 23, 42, .45); display: flex; align-items: center; justify-content: center; }

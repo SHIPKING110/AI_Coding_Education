@@ -166,6 +166,9 @@ def ensure_business_schema(engine: Engine) -> None:
     addcol("rag_eval_results", "human_reason TEXT", "human_reason")
     # Agent 行为评测：评测驱动的对话标记 eval，列表按来源隔离
     addcol("agent_conversations", "source VARCHAR(16) NOT NULL DEFAULT 'chat'", "source")
+    # Agent 评测运行发行候选（ADR-0037 对齐；表可能尚未创建，由 create_all 建表时带上该列）
+    if "agent_eval_runs" in inspect(engine).get_table_names():
+        addcol("agent_eval_runs", "release_candidate BOOLEAN NOT NULL DEFAULT FALSE", "release_candidate")
     # 用量与成本细粒度权限（默认关闭）
     for _usage_col in ("usage_view", "usage_price_create", "usage_budget_save", "usage_recon_upsert"):
         addcol("teacher_permissions", f"{_usage_col} BOOLEAN NOT NULL DEFAULT FALSE", _usage_col)
