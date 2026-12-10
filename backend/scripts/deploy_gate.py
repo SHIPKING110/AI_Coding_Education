@@ -6,6 +6,7 @@
     python -m scripts.deploy_gate --set-name "家长常见问答回归集"
     python -m scripts.deploy_gate --json      # 机器可读输出
     python -m scripts.deploy_gate --override --reason "<放行理由>"  # 人工仲裁放行（ADR-0037，必写审计）
+    python -m scripts.deploy_gate --require-candidates  # 发行必须基于候选运行（人工复核对象）
     # 也可用环境变量 RAG_GATE_SET_ID / RAG_GATE_SET_NAME（发版 wrapper 使用）
 
 退出码（可直接用于 CI/发布脚本拦截）：
@@ -299,7 +300,8 @@ def _rag_gate(args, out: dict | None = None) -> int:
         db.close()
 
 
-def _write_override_audit(payload: dict, reason: str, exit_code: int) -> None:
+def _write_override_audit(payload: dict, reason: str, exit_code: int,
+                          extra: dict | None = None) -> None:
     """人工仲裁放行写审计（ADR-0037）：绕过必须可追溯，禁止静默放行。"""
     db = SessionLocal()
     try:
@@ -313,6 +315,7 @@ def _write_override_audit(payload: dict, reason: str, exit_code: int) -> None:
                 "run_id": payload.get("run_id"),
                 "reasons": payload.get("reasons"),
                 "evidence_problems": payload.get("evidence_problems"),
+                **(extra or {}),
             },
             operator_id=None,
         )
@@ -341,6 +344,11 @@ def main() -> int:
                          "也可用环境变量 RAG_GATE_OVERRIDE=1）")
     ap.add_argument("--reason", default=os.environ.get("RAG_GATE_REASON") or "",
                     help="人工仲裁放行理由（--override 时必填，写入审计；也可用环境变量 RAG_GATE_REASON）")
+    ap.add_argument("--require-candidates",
+                    default=str(os.environ.get("RAG_GATE_REQUIRE_CANDIDATES") or "0").lower() in ("1", "true", "yes"),
+                    action="store_true",
+                    help="闸门通过之外，还要求 RAG（及开启 Agent 闸门时的 Agent）消耗的运行"
+                         "均为发行候选（人工复核对象），否则阻断发布；应急可用 --override")
     ap.add_argument("--require-agent-eval", action="store_true",
                     help="同时校验 Agent 行为评测闸门（默认「默认」集合或 --agent-eval-set-*），失败则阻断")
     ap.add_argument("--agent-eval-set-id", default=os.environ.get("AGENT_EVAL_GATE_SET_ID") or None,
@@ -353,6 +361,7 @@ def main() -> int:
     rag_code = _rag_gate(args, out=rag_payload)
 
     check_agent = args.require_agent_eval or bool(args.agent_eval_set_id) or bool(args.agent_eval_set_name)
+    agent_payload: dict | None = None
     final_code = rag_code
     if check_agent:
         db = SessionLocal()
@@ -360,6 +369,7 @@ def main() -> int:
             agent_code, payload = check_agent_eval(
                 db, set_id=args.agent_eval_set_id, set_name=args.agent_eval_set_name
             )
+            agent_payload = payload
         finally:
             db.close()
 
@@ -381,6 +391,27 @@ def main() -> int:
             print("[deploy_gate] Agent 行为评测闸门未通过，阻断发布", file=sys.stderr)
             final_code = 1 if rag_code == 0 else max(rag_code, 1)
 
+    # 发行必须基于候选运行（--require-candidates）：人工复核在候选运行上产出，
+    # 闸门以该运行为对象；非候选运行不能直接发版。
+    candidate_problems: list[str] = []
+    if args.require_candidates:
+        if not rag_payload.get("release_candidate"):
+            candidate_problems.append(
+                f"RAG 闸门运行（run {str(rag_payload.get('run_id') or '-')[:8]}）"
+                "不是发行候选：先在评测页标记候选并完成人工复核"
+            )
+        if check_agent and not (agent_payload or {}).get("release_candidate"):
+            candidate_problems.append(
+                f"Agent 闸门运行（run {str((agent_payload or {}).get('run_id') or '-')[:8]}）"
+                "不是发行候选：先在评测页标记候选并完成人工复核"
+            )
+        if candidate_problems:
+            print("[deploy_gate] --require-candidates：发行必须基于标记为候选的运行，阻断发布",
+                  file=sys.stderr)
+            for p in candidate_problems:
+                print(f"  - {p}", file=sys.stderr)
+            final_code = max(final_code, 1)
+
     if final_code != 0 and args.override:
         reason = (args.reason or "").strip()
         if not reason:
@@ -390,7 +421,10 @@ def main() -> int:
             )
             return final_code
         try:
-            _write_override_audit(rag_payload, reason, final_code)
+            _write_override_audit(
+                rag_payload, reason, final_code,
+                extra={"candidate_problems": candidate_problems} if candidate_problems else None,
+            )
         except Exception as exc:  # noqa: BLE001
             print(f"[deploy_gate] 放行审计写入失败：{exc}", file=sys.stderr)
             return final_code

@@ -26,4 +26,5 @@
 - `.github/workflows/ci.yml`：新增「发布闸门默认阻断冒烟」步骤——无评测集时 `deploy_gate` 必须 exit=2（守护默认拒绝）。
 - 教师校准最小权限：新增权限点 `rag_eval_review`（迁移 `c00000000010`，默认关闭），人工复核打分接口（`/admin/rag/eval/results/{id}/human-score`）改用该权限；被授权教师仅能逐条打分，建集/跑运行仍需原权限点。
 - 发行候选与复核队列（2026-12-10）：`rag_eval_runs.release_candidate`（迁移 `c00000000011`，同集至多一个，仅 done 运行可标记）——`POST /admin/rag/eval/runs/{id}/release-candidate` 标记、`DELETE /admin/rag/eval/sets/{id}/release-candidate` 取消（均写审计）；`GET /admin/rag/eval/review-queue?set_id=`（权限 `rag_eval_review`）按「矛盾用例（关键词覆盖与裁判结论相斥）→ 低/中/高裁判置信分层 → 无裁判 → 已复核」排序，组内关键用例优先；`deploy_gate` 改为优先消费发行候选运行（无标记时退化为最近一次完成运行），保证闸门校验的正是人工校准过的那次运行。
+- 双闸门候选强制（2026-12-16）：`deploy_gate` 新增 `--require-candidates`（环境变量 `RAG_GATE_REQUIRE_CANDIDATES=1`）与 `agent_eval_runs.release_candidate`（迁移 `c00000000012`）；闸门通过之外，RAG 与 Agent 闸门消耗的运行都必须是发行候选，否则退出非零阻断部署。`Makefile release` 默认带上 `--require-candidates`；人工仲裁放行（`--override --reason`）仍可应急放行，但候选问题会记入审计 detail 的 `candidate_problems`，保证放行不静默。
 
