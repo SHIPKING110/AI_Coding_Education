@@ -639,3 +639,32 @@ export async function getEvalReviewQueue(
   const { data } = await http.get<RagEvalReviewQueue>('/admin/rag/eval/review-queue', { params })
   return data
 }
+
+/** Override 复盘条目（release.gate.override 审计，ADR-0037）：放行必须可追溯 */
+export interface RagOverrideAuditItem {
+  id: string
+  target: string
+  reason: string
+  gate: string | null
+  run_id: string | null
+  reasons: string[]
+  evidence_problems: string[]
+  exit_code: number | null
+  operator_id: string | null
+  created_at: string | null
+}
+
+export interface RagOverrideAudit {
+  window_days: number
+  total: number
+  items: RagOverrideAuditItem[]
+  by_target: { target: string; count: number }[]
+  latest_at: string | null
+}
+
+export async function getEvalOverrideAudit(
+  params: { days?: number; limit?: number } = {},
+): Promise<RagOverrideAudit> {
+  const { data } = await http.get<RagOverrideAudit>('/admin/rag/eval/override-audit', { params })
+  return data
+}

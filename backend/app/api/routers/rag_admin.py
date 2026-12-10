@@ -1079,4 +1079,14 @@ def set_eval_result_human_score(
     }
 
 
+@router.get("/eval/override-audit", dependencies=[Depends(require_teacher_permission("rag_eval_view", staff_allowed=False))])
+def override_audit(
+    days: int = 90,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工仲裁放行复盘（ADR-0037 后果条目）：高频 override 是阈值/用例集修订信号，评审须可见。"""
+    return crud.list_override_audits(db, days=days, limit=limit)
+
+
 __all__ = ["router"]

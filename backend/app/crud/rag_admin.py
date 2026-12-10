@@ -36,6 +36,55 @@ def list_audit(db: Session, *, limit: int = 100) -> list[dict]:
     ]
 
 
+def list_override_audits(db: Session, *, days: int = 90, limit: int = 50) -> dict:
+    """人工仲裁放行（release.gate.override）复盘（ADR-0037 后果条目）。
+
+    高频 override 是验收阈值/用例集需要修订的信号：这里给出窗口内总数、
+    按评测集聚合与逐条明细（放行理由 + 当时的闸门结论），保证放行可追溯。
+    """
+    from datetime import UTC, datetime, timedelta
+
+    window_days = max(1, min(3650, int(days or 90)))
+    since = datetime.now(UTC) - timedelta(days=window_days)
+    conds = (RagAdminAudit.action == "release.gate.override", RagAdminAudit.created_at >= since)
+    total = int(db.scalar(select(func.count()).select_from(RagAdminAudit).where(*conds)) or 0)
+    grouped = db.execute(
+        select(RagAdminAudit.target, func.count().label("n"))
+        .where(*conds)
+        .group_by(RagAdminAudit.target)
+        .order_by(func.count().desc())
+    ).all()
+    by_target = [{"target": t or "-", "count": int(n)} for t, n in grouped]
+    rows = db.scalars(
+        select(RagAdminAudit)
+        .where(*conds)
+        .order_by(desc(RagAdminAudit.created_at))
+        .limit(max(1, min(500, int(limit or 50))))
+    ).all()
+    items = []
+    for r in rows:
+        detail = r.detail if isinstance(r.detail, dict) else {}
+        items.append({
+            "id": str(r.id),
+            "target": r.target,
+            "reason": detail.get("reason") or "",
+            "gate": detail.get("gate"),
+            "run_id": detail.get("run_id"),
+            "reasons": detail.get("reasons") or [],
+            "evidence_problems": detail.get("evidence_problems") or [],
+            "exit_code": detail.get("exit_code"),
+            "operator_id": str(r.operator_id) if r.operator_id else None,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        })
+    return {
+        "window_days": window_days,
+        "total": total,
+        "items": items,
+        "by_target": by_target,
+        "latest_at": items[0]["created_at"] if items else None,
+    }
+
+
 def _rag_status(r: RagRetrievalTrace) -> str:
     if r.is_error:
         return "error"

@@ -14,6 +14,7 @@ import {
   deleteEvalCase,
   deleteEvalSet,
   generateEvalCases,
+  getEvalOverrideAudit,
   getEvalReviewQueue,
   getEvalRun,
   listEvalCases,
@@ -28,6 +29,7 @@ import {
   type RagEvalReviewQueue,
   type RagEvalRun,
   type RagEvalSet,
+  type RagOverrideAudit,
 } from '@/api/ragAdmin'
 
 const sets = ref<RagEvalSet[]>([])
@@ -772,6 +774,27 @@ function queueTagClass(group?: string): string {
   return ''
 }
 
+// Override 复盘（ADR-0037 后果条目）：release.gate.override 审计聚合；
+// 高频放行是验收阈值/用例集需要修订的信号，评审时须可见。
+const overrideOpen = ref(false)
+const overrideLoading = ref(false)
+const overrideData = ref<RagOverrideAudit | null>(null)
+async function loadOverrideAudit() {
+  overrideLoading.value = true
+  error.value = ''
+  try {
+    overrideData.value = await getEvalOverrideAudit({ days: 90, limit: 50 })
+  } catch (e) {
+    error.value = errMsg(e)
+  } finally {
+    overrideLoading.value = false
+  }
+}
+function toggleOverride() {
+  overrideOpen.value = !overrideOpen.value
+  if (overrideOpen.value && !overrideData.value) void loadOverrideAudit()
+}
+
 // 两次运行并排对比：选同一评测集的另一条已完成运行作基准（如 dense 基线 vs hybrid）
 const compareRunId = ref('')
 const compareRun = ref<RagEvalRun | null>(null)
@@ -1314,6 +1337,55 @@ onMounted(loadSets)
         <button class="mini" :disabled="resultPage >= resultPageCount" @click="gotoResultPage(resultPage + 1)">下一页</button>
       </div>
     </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h3>Override 复盘（人工仲裁放行）</h3>
+        <div class="queue-counts">
+          <span v-if="overrideData" class="tag" :class="overrideData.total >= 3 ? 'bad' : 'ok'">
+            近 {{ overrideData.window_days }} 天 {{ overrideData.total }} 次
+          </span>
+          <button class="mini" :class="{ 'queue-on': overrideOpen }" @click="toggleOverride">
+            {{ overrideOpen ? '收起' : '查看' }}
+          </button>
+        </div>
+      </div>
+      <p class="field-hint" style="margin:0">
+        发布闸门 override（ADR-0037）：绕过闸门的放行必须带理由并写审计。频繁 override 说明验收阈值或用例集需要修订——
+        评审时应在此复盘「谁在何时、为什么绕过了闸门」以及当时的闸门结论。
+      </p>
+      <template v-if="overrideOpen">
+        <div v-if="overrideData?.by_target.length" class="override-targets">
+          <span
+            v-for="t in overrideData.by_target"
+            :key="t.target"
+            class="tag"
+            :class="t.count >= 3 ? 'bad' : 'pending'"
+          >{{ t.target }} × {{ t.count }}{{ t.count >= 3 ? '（建议复盘阈值/用例集）' : '' }}</span>
+        </div>
+        <table class="table">
+          <thead><tr><th>时间</th><th>放行对象</th><th>理由</th><th>当时闸门结论</th><th>运行</th></tr></thead>
+          <tbody>
+            <tr v-for="a in overrideData?.items || []" :key="a.id">
+              <td class="mono">{{ a.created_at?.slice(0, 16).replace('T', ' ') }}</td>
+              <td>{{ a.target }}</td>
+              <td>{{ a.reason || '-' }}</td>
+              <td>
+                <span class="tag bad">{{ a.gate || '-' }}</span>
+                <div class="run-mini muted">
+                  {{ (a.reasons || []).join('；') || (a.evidence_problems || []).join('；') || '-' }}
+                </div>
+              </td>
+              <td class="mono">{{ a.run_id ? a.run_id.slice(0, 8) : '-' }}</td>
+            </tr>
+            <tr v-if="overrideLoading"><td colspan="5" class="muted">加载中…</td></tr>
+            <tr v-else-if="overrideData && !overrideData.items.length">
+              <td colspan="5" class="muted">窗口内没有 override 记录（健康信号）</td>
+            </tr>
+          </tbody>
+        </table>
+      </template>
+    </section>
   </div>
   <EvalResultReviewDialog
     :visible="reviewOpen && !!activeRun"
@@ -1403,6 +1475,7 @@ onMounted(loadSets)
 .tag.candidate { background: var(--brand-soft); color: var(--brand-strong); margin-left: 4px; }
 .queue-panel { margin: 4px 0 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
 .queue-counts { display: flex; align-items: center; gap: 8px; }
+.override-targets { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0; }
 .mini.queue-on { border-color: var(--brand); color: var(--brand-strong); }
 .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 .metric { background: #f8fafc; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
