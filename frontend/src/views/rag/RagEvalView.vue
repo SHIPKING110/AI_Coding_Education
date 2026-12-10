@@ -8,20 +8,24 @@ import EvalResultReviewDialog from './EvalResultReviewDialog.vue'
 import {
   addEvalCase,
   addEvalCasesBulk,
+  clearEvalReleaseCandidate,
   createEvalRun,
   createEvalSet,
   deleteEvalCase,
   deleteEvalSet,
   generateEvalCases,
+  getEvalReviewQueue,
   getEvalRun,
   listEvalCases,
   listEvalModels,
   listEvalRuns,
   listEvalSets,
+  promoteEvalReleaseCandidate,
   updateEvalCase,
   type RagEvalCase,
   type RagEvalModel,
   type RagEvalResult,
+  type RagEvalReviewQueue,
   type RagEvalRun,
   type RagEvalSet,
 } from '@/api/ragAdmin'
@@ -50,10 +54,10 @@ function gotoRunPage(page: number) {
 const loading = ref(false)
 const error = ref('')
 const msg = ref('')
-const pending = ref<{ title: string; message: string; run: () => void | Promise<void> } | null>(null)
+const pending = ref<{ title: string; message: string; confirmText: string; danger: boolean; run: () => void | Promise<void> } | null>(null)
 
-function ask(title: string, message: string, run: () => void | Promise<void>) {
-  pending.value = { title, message, run }
+function ask(title: string, message: string, run: () => void | Promise<void>, confirmText = '确认', danger = false) {
+  pending.value = { title, message, confirmText, danger, run }
 }
 async function confirmPending() {
   const p = pending.value
@@ -474,7 +478,7 @@ async function removeSet(s: RagEvalSet) {
     } catch (e) {
       error.value = e instanceof Error ? e.message : '删除失败'
     }
-  })
+  }, '删除', true)
 }
 
 async function addCase() {
@@ -507,7 +511,7 @@ async function removeCase(c: RagEvalCase) {
     } catch (e) {
       error.value = e instanceof Error ? e.message : '删除失败'
     }
-  })
+  }, '删除', true)
 }
 
 // 用例行内编辑：补标 relevant、调整可答性/分层/关键度，避免“删除再导入”
@@ -660,13 +664,25 @@ function resultChips(m: Record<string, unknown> | null | undefined): Array<{ tex
   return chips
 }
 function openReview(r: RagEvalResult) {
+  reviewingQueue.value = false
   const i = reviewList.value.findIndex((x) => x.id === r.id)
   reviewIndex.value = i >= 0 ? i : 0
   reviewOpen.value = true
 }
+function openQueueReview(idx: number) {
+  reviewingQueue.value = true
+  reviewIndex.value = idx
+  reviewOpen.value = true
+}
+function closeReview() {
+  reviewOpen.value = false
+  reviewingQueue.value = false
+}
 async function onReviewSaved(runId: string) {
   // 复核保存后刷新同一运行，保留当前结果页，避免回到第一页重新翻找
   await openRun({ id: runId } as RagEvalRun, true)
+  // 队列模式下同步刷新队列与计数（矛盾优先顺序可能因新打分而变化）
+  if (queueOpen.value) await loadQueue(runId)
   msg.value = '人工评分已保存，裁判一致性已重算'
 }
 function judgeTagClass(v: unknown): string {
@@ -678,6 +694,8 @@ function judgeTagClass(v: unknown): string {
 
 async function openRun(r: RagEvalRun, keepResultPage = false) {
   stopPoll()
+  queueOpen.value = false
+  queueData.value = null
   try {
     const data = await getEvalRun(r.id)
     activeRun.value = data.run
@@ -689,6 +707,69 @@ async function openRun(r: RagEvalRun, keepResultPage = false) {
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载失败'
   }
+}
+
+// 发行候选（ADR-0037）：人工复核与发布闸门都以此运行为对象；同集至多一个
+const candidateRun = computed(() => runs.value.find((r) => r.release_candidate) || null)
+async function markCandidate(r: RagEvalRun) {
+  const when = r.created_at?.slice(0, 16).replace('T', ' ') || r.id.slice(0, 8)
+  ask('标记发行候选', `将运行（${when}）标记为发行候选？人工复核与发布闸门将以该运行为对象。`, async () => {
+    try {
+      await promoteEvalReleaseCandidate(r.id)
+      msg.value = '已标记为发行候选'
+      if (activeSet.value) runs.value = await listEvalRuns(activeSet.value.id)
+      if (queueOpen.value) await loadQueue()
+    } catch (e) {
+      error.value = errMsg(e)
+    }
+  })
+}
+async function clearCandidate() {
+  if (!activeSet.value) return
+  ask('取消发行候选', '取消该评测集的发行候选标记？发布闸门将回退为校验最近一次完成的运行。', async () => {
+    try {
+      const r = await clearEvalReleaseCandidate(activeSet.value!.id)
+      msg.value = r.cleared ? '已取消发行候选标记' : '当前没有发行候选'
+      runs.value = await listEvalRuns(activeSet.value!.id)
+    } catch (e) {
+      error.value = errMsg(e)
+    }
+  })
+}
+
+// 复核队列（ADR-0037 决策 2）：矛盾用例优先，低/中/高置信分层；条目复用逐条复核弹窗连评
+const queueOpen = ref(false)
+const queueLoading = ref(false)
+const queueData = ref<RagEvalReviewQueue | null>(null)
+const queueItems = computed(() => queueData.value?.items || [])
+const reviewingQueue = ref(false)
+const dialogResults = computed<RagEvalResult[]>(() => (reviewingQueue.value ? queueItems.value : reviewList.value))
+
+async function loadQueue(runId?: string) {
+  const rid = runId || activeRun.value?.id
+  if (!rid) return
+  queueLoading.value = true
+  try {
+    queueData.value = await getEvalReviewQueue({ run_id: rid, include_reviewed: false, limit: 100 })
+  } catch (e) {
+    error.value = errMsg(e)
+  } finally {
+    queueLoading.value = false
+  }
+}
+async function toggleQueue() {
+  if (queueOpen.value) {
+    queueOpen.value = false
+    return
+  }
+  queueOpen.value = true
+  await loadQueue()
+}
+function queueTagClass(group?: string): string {
+  if (group === 'conflict') return 'bad'
+  if (group === 'conflict_reviewed' || group === 'low') return 'pending'
+  if (group === 'high' || group === 'reviewed') return 'ok'
+  return ''
 }
 
 // 两次运行并排对比：选同一评测集的另一条已完成运行作基准（如 dense 基线 vs hybrid）
@@ -1026,7 +1107,10 @@ onMounted(loadSets)
     </section>
 
     <section v-if="activeSet" class="panel">
-      <div class="panel-head"><h3>运行记录</h3></div>
+      <div class="panel-head">
+        <h3>运行记录</h3>
+        <span v-if="candidateRun" class="muted">发行候选：{{ candidateRun.created_at?.slice(5, 16).replace('T', ' ') }}（人工复核与发布闸门以此运行为对象）</span>
+      </div>
       <table class="table">
         <thead><tr><th>状态</th><th>top_k</th><th>模式 / 口径</th><th>模型（生成 / 评测）</th><th>配置版本</th><th>hit@3 off → on</th><th>MRR off → on</th><th>时间</th><th></th></tr></thead>
         <tbody>
@@ -1035,6 +1119,7 @@ onMounted(loadSets)
               <span class="tag" :class="r.status === 'done' ? 'ok' : r.status === 'failed' ? 'bad' : 'pending'">
                 {{ STAGE_LABELS[r.status] || r.status }}
               </span>
+              <span v-if="r.release_candidate" class="tag candidate">发行候选</span>
               <div v-if="r.status === 'running' || r.status === 'pending'" class="run-mini">
                 {{ STAGE_LABELS[r.stage] || r.stage }} · 本阶段 {{ r.processed_cases }}/{{ r.total_cases }} · {{ r.progress }}%
               </div>
@@ -1046,7 +1131,11 @@ onMounted(loadSets)
             <td>{{ fixed(r.metrics?.off?.['hit@3']) }} → {{ fixed(r.metrics?.on?.['hit@3']) }}</td>
             <td>{{ fixed(r.metrics?.off?.mrr) }} → {{ fixed(r.metrics?.on?.mrr) }}</td>
             <td class="mono">{{ r.created_at?.slice(0, 16).replace('T', ' ') }}</td>
-            <td><button class="mini" @click="openRun(r)">详情</button></td>
+            <td>
+              <button class="mini" @click="openRun(r)">详情</button>
+              <button v-if="r.status === 'done' && !r.release_candidate" class="mini" @click="markCandidate(r)">设为候选</button>
+              <button v-if="r.release_candidate" class="mini" @click="clearCandidate">取消候选</button>
+            </td>
           </tr>
           <tr v-if="!runs.length"><td colspan="9" class="muted">暂无运行记录</td></tr>
         </tbody>
@@ -1074,6 +1163,12 @@ onMounted(loadSets)
               <input v-model="onlyUnreviewed" type="checkbox" @change="gotoResultPage(1)" /> 只看未复核
             </label>
           </template>
+          <button
+            v-if="activeRun.status === 'done' && results.length"
+            class="mini"
+            :class="{ 'queue-on': queueOpen }"
+            @click="toggleQueue"
+          >{{ queueOpen ? '收起复核队列' : '复核队列' }}</button>
           <span class="tag" :class="activeRun.status === 'done' ? 'ok' : activeRun.status === 'failed' ? 'bad' : 'pending'">
             {{ STAGE_LABELS[activeRun.status] || activeRun.status }}
           </span>
@@ -1095,6 +1190,37 @@ onMounted(loadSets)
       <p v-if="activeRun.status === 'done' && !activeRun.answer_eval" class="muted">
         本次运行未开启答案评测（纯检索 A/B）：逐条详情为检索视角；人工复核请选择开启答案评测的运行（如基线运行）。
       </p>
+      <div v-if="queueOpen" class="queue-panel">
+        <div class="panel-head" style="margin-bottom:8px">
+          <h3>复核队列（矛盾用例优先）</h3>
+          <div class="queue-counts">
+            <span class="tag pending">待复核 {{ queueData?.counts.pending ?? '-' }}</span>
+            <span v-if="queueData?.counts.conflicts" class="tag bad">矛盾 {{ queueData.counts.conflicts }}</span>
+            <span class="tag">已复核 {{ queueData?.counts.reviewed ?? '-' }} / {{ queueData?.counts.total ?? '-' }}</span>
+            <button class="mini" :disabled="queueLoading" @click="loadQueue()">{{ queueLoading ? '刷新中…' : '刷新' }}</button>
+          </div>
+        </div>
+        <p class="field-hint" style="margin:0 0 8px">
+          排序策略（ADR-0037）：矛盾用例（关键词覆盖与裁判结论相斥）→ 裁判低/中/高置信分层 → 无裁判分；
+          组内关键用例优先。点击「复核」按队列顺序连评，保存后自动刷新队列与 Kappa。
+        </p>
+        <table class="table">
+          <thead><tr><th>#</th><th>优先级</th><th>query</th><th>Bad Case</th><th>裁判正确性</th><th></th></tr></thead>
+          <tbody>
+            <tr v-for="(q, idx) in queueItems" :key="q.id">
+              <td>{{ idx + 1 }}</td>
+              <td><span class="tag" :class="queueTagClass(q.priority_group)">{{ q.priority_reason }}</span></td>
+              <td>{{ q.query }}</td>
+              <td><span class="tag" :class="q.bad_case_type === 'ok' ? 'ok' : 'bad'">{{ q.bad_case_type || '-' }}</span></td>
+              <td>{{ fixed(q.metrics?.answer?.judge?.correctness) }}</td>
+              <td><button class="mini" @click="openQueueReview(idx)">复核</button></td>
+            </tr>
+            <tr v-if="!queueItems.length && !queueLoading">
+              <td colspan="6" class="muted">{{ queueData ? '队列为空，全部条目已复核' : '加载中…' }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
       <div v-if="compareRun" class="compare-panel">
         <p class="muted">
           对比基准：{{ compareRun.retrieval_mode || 'auto' }} · k{{ compareRun.top_k }} ·
@@ -1192,19 +1318,19 @@ onMounted(loadSets)
   <EvalResultReviewDialog
     :visible="reviewOpen && !!activeRun"
     :run="activeRun"
-    :results="reviewList"
+    :results="dialogResults"
     :initial-index="reviewIndex"
-    :reviewed-count="reviewedCount"
-    :total-count="results.length"
-    @close="reviewOpen = false"
+    :reviewed-count="reviewingQueue ? (queueData?.counts.reviewed ?? 0) : reviewedCount"
+    :total-count="reviewingQueue ? (queueData?.counts.total ?? dialogResults.length) : results.length"
+    @close="closeReview"
     @saved="onReviewSaved"
   />
   <ConfirmDialog
     :visible="!!pending"
     :title="pending?.title || ''"
     :message="pending?.message || ''"
-    confirm-text="删除"
-    danger
+    :confirm-text="pending?.confirmText || '确认'"
+    :danger="!!pending?.danger"
     @confirm="confirmPending"
     @cancel="pending = null"
   />
@@ -1274,6 +1400,10 @@ onMounted(loadSets)
 .tag.ok { background: var(--success-soft); color: #047857; }
 .tag.bad { background: #fef2f2; color: #b91c1c; }
 .tag.pending { background: #fffbeb; color: #b45309; }
+.tag.candidate { background: var(--brand-soft); color: var(--brand-strong); margin-left: 4px; }
+.queue-panel { margin: 4px 0 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 10px; }
+.queue-counts { display: flex; align-items: center; gap: 8px; }
+.mini.queue-on { border-color: var(--brand); color: var(--brand-strong); }
 .metrics { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
 .metric { background: #f8fafc; border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
 .metric span { color: var(--ink-3); font-size: 11.5px; }

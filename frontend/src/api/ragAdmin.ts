@@ -460,6 +460,7 @@ export interface RagEvalRun {
   generation_model: string
   judge_model: string
   config_version: number | null
+  release_candidate: boolean
   metrics: EvalMetricsBag | null
   compare: EvalMetricsBag | null
   error: string | null
@@ -606,5 +607,35 @@ export async function setEvalResultHumanScore(
   resultId: string, payload: { score: number; judge?: string; reason?: string },
 ): Promise<{ result_id: string; run_id: string; human_score: number; calibration: Record<string, unknown> | null }> {
   const { data } = await http.post(`/admin/rag/eval/results/${resultId}/human-score`, payload)
+  return data
+}
+
+/** 发行候选（ADR-0037）：人工复核与发布闸门都以此运行为对象，同集至多一个 */
+export async function promoteEvalReleaseCandidate(runId: string): Promise<RagEvalRun> {
+  const { data } = await http.post(`/admin/rag/eval/runs/${runId}/release-candidate`)
+  return data
+}
+
+export async function clearEvalReleaseCandidate(setId: string): Promise<{ ok: boolean; cleared: number }> {
+  const { data } = await http.delete(`/admin/rag/eval/sets/${setId}/release-candidate`)
+  return data
+}
+
+/** 复核队列条目：评测结果 + 服务端给出的优先级分组（矛盾优先） */
+export interface RagEvalReviewQueueItem extends RagEvalResult {
+  priority_group: 'conflict' | 'conflict_reviewed' | 'low' | 'mid' | 'high' | 'no_judge' | 'reviewed'
+  priority_reason: string
+}
+
+export interface RagEvalReviewQueue {
+  run: RagEvalRun
+  items: RagEvalReviewQueueItem[]
+  counts: { total: number; reviewed: number; pending: number; conflicts: number }
+}
+
+export async function getEvalReviewQueue(
+  params: { set_id?: string; run_id?: string; include_reviewed?: boolean; limit?: number } = {},
+): Promise<RagEvalReviewQueue> {
+  const { data } = await http.get<RagEvalReviewQueue>('/admin/rag/eval/review-queue', { params })
   return data
 }
